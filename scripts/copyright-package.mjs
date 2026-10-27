@@ -17,7 +17,7 @@
 // 说明：申请表"开发的软件程序量"按总行数（含空行注释）填写即可；本脚本同时给出
 //       非空非注释口径，按需取用。
 
-import { readFileSync, writeFileSync, mkdirSync, statSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { execSync } from 'node:child_process';
 
@@ -32,22 +32,52 @@ const PAGES_HEAD = 30;
 const PAGES_TAIL = 30;
 
 // 源文件清单：git 跟踪的文件按扩展名过滤，保证与仓库实际内容一致；
-// 排除锁文件/生成物。顺序：后端核心 → 前端入口 → 页面/组件 → 数据/样式 → SQL
-const ORDER_HINTS = [
-  'src-tauri/src/main.rs',
-  'src-tauri/src/lib.rs',
-  'src-tauri/src/db.rs',
+// 排除锁文件/生成物/测试/构建配置。
+// 排序策略（决定"前 30 页 / 后 30 页"看到什么，务必让两端都是核心业务代码）：
+// 前段 = 后端核心 commands.rs（约 100 页）；尾段 = src/utils + src/types + src/theme
+// （库存聚合、过敏匹配、CSV、打印等业务逻辑）。样式表与种子 SQL 排在中段，不占提交页。
+const ORDER = [
   'src-tauri/src/commands.rs',
-  'src-tauri/src/updater.rs',
+  'src-tauri/src/db.rs',
+  'src-tauri/src/backup.rs',
   'src-tauri/src/models.rs',
+  'src-tauri/src/lib.rs',
+  'src-tauri/src/main.rs',
+  'src-tauri/src/updater.rs',
   'src-tauri/src/compatibility.rs',
+  'src-tauri/build.rs',
+  'src-tauri/migrations/',
+  'src/styles/',
   'src/main.tsx',
   'src/App.tsx',
+  'src/api/',
+  'src/hooks/',
+  'src/constants/',
+  'src/pages/',
+  'src/layouts/',
+  'src/components/',
+  'src/services/',
+  'src/mocks/',
+  'src/utils/',
+  'src/types/',
+  'src/theme/',
 ];
 const EXT_WHITELIST = ['.rs', '.ts', '.tsx', '.sql', '.css'];
+// 鉴别材料只放**产品源程序**：测试代码、构建/校验配置、类型声明、锁文件均排除，
+// 否则"后 30 页"会被 *.test.ts 与 vite/vitest config 占满，评审看不到核心业务代码。
 const EXCLUDE = [
   'package-lock.json',
   'src/vite-env.d.ts',
+  'vite.config.ts',
+  'vitest.config.ts',
+  'eslint.config.js',
+  'eslint.config.mjs',
+  'src/test/setup.ts',
+];
+const EXCLUDE_PATTERNS = [
+  /\.test\.tsx?$/,
+  /(^|\/)__tests__\//,
+  /(^|\/)test\//,
 ];
 
 function trackedFiles() {
@@ -59,19 +89,18 @@ function trackedFiles() {
   return out.filter(
     (f) =>
       !EXCLUDE.includes(f) &&
+      !EXCLUDE_PATTERNS.some((re) => re.test(f)) &&
       !f.endsWith('.json') &&
       EXT_WHITELIST.some((ext) => f.endsWith(ext)),
   );
 }
 
 function orderFiles(files) {
-  const rest = files.filter((f) => !ORDER_HINTS.includes(f));
-  rest.sort((a, b) => {
-    const rank = (f) => (f.startsWith('src-tauri/') ? 0 : f.startsWith('src/') ? 1 : 2);
-    return rank(a) - rank(b) || a.localeCompare(b);
-  });
-  const head = ORDER_HINTS.filter((h) => files.includes(h));
-  return [...head, ...rest];
+  const rank = (f) => {
+    const idx = ORDER.findIndex((p) => f === p || f.startsWith(p));
+    return idx === -1 ? ORDER.length : idx;
+  };
+  return [...files].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
 }
 
 // ==================== 主流程 ====================
@@ -94,10 +123,13 @@ for (const f of all) {
 
 // 拼接为连续源程序流：每段之间以文件头注释行分隔
 const stream = [];
+const blockSpans = []; // { file, start, end } 记录每个文件在拼接流中的行区间（用于核对提交页覆盖）
 for (const b of blocks) {
+  const start = stream.length;
   stream.push(`// ============ 文件: ${b.file} ============`);
   stream.push(...b.lines);
   stream.push('');
+  blockSpans.push({ file: b.file, start, end: stream.length - 1 });
 }
 
 const totalPages = Math.ceil(stream.length / LINES_PER_PAGE);
@@ -110,6 +142,17 @@ for (let p = 0; p < keepHead; p++) pageIndices.push(p);
 if (keepTail > 0) {
   for (let p = totalPages - keepTail; p < totalPages; p++) pageIndices.push(p);
 }
+
+// 提交页覆盖的文件（用于核对核心代码是否真的出现在鉴别材料里）
+const ranges = [];
+ranges.push({ label: '前段', start: 0, end: keepHead * LINES_PER_PAGE - 1 });
+if (keepTail > 0) {
+  ranges.push({ label: '后段', start: (totalPages - keepTail) * LINES_PER_PAGE, end: stream.length - 1 });
+}
+const coverage = ranges.map((r) => ({
+  label: r.label,
+  files: blockSpans.filter((s) => s.end >= r.start && s.start <= r.end).map((s) => s.file),
+}));
 
 const escape = (s) =>
   s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -187,6 +230,9 @@ const reportLines = [
   ),
   '',
   `鉴别材料：源程序共 ${totalPages} 页（50 行/页），本次提交前 ${keepHead} 页${keepTail ? ` + 后 ${keepTail} 页（共 ${pageIndices.length} 页）` : '（全部）'}`,
+  '',
+  '本次提交页覆盖的文件（核对核心代码是否进材料）：',
+  ...coverage.flatMap((c) => [`  【${c.label}】`, ...c.files.map((f) => `    ${f}`)]),
   '',
   '按文件明细：',
   ...report.map((r) => `  ${String(r.total).padStart(6)} 行  ${r.file}`),

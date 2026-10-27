@@ -293,7 +293,19 @@ npm run test -- --run
 ```powershell
 npx tsc --noEmit   # TypeScript 严格模式 0 错误
 npx eslint src     # 0 错误
+cd src-tauri
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test --lib   # 85 个后端测试
 ```
+
+### 软著材料生成
+
+```powershell
+npm run copyright
+```
+
+生成到 `copyright-output/`：`source-listing.html`（源程序鉴别材料，前 30 + 后 30 共 60 页，50 行/页）、`line-count.txt`（源程序量统计）、`manual-print.html`（用户操作手册打印版，含页眉与连续页码）。三个文件均在浏览器中「打印 → 另存为 PDF」后提交，细节见 [docs/软著申请指南.md](docs/软著申请指南.md)。
 
 ---
 
