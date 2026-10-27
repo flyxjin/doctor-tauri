@@ -8,9 +8,13 @@ import {
   DatePicker,
   Descriptions,
   Drawer,
+  Form,
   Grid,
   Input,
+  InputNumber,
+  Modal,
   Popconfirm,
+  Radio,
   Space,
   Statistic,
   Table,
@@ -19,13 +23,20 @@ import {
   Typography,
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
-import { CopyOutlined, DeleteOutlined, EyeOutlined, ExportOutlined, FilePdfOutlined, PrinterOutlined } from '@ant-design/icons';
+import { CopyOutlined, DeleteOutlined, EyeOutlined, ExportOutlined, FilePdfOutlined, PrinterOutlined, WalletOutlined } from '@ant-design/icons';
 import dayjs, { type Dayjs } from 'dayjs';
-import { deletePrescription, generatePrescriptionHtml, listPrescriptions } from '@/api/tauri';
+import {
+  deletePrescription,
+  generatePrescriptionHtml,
+  getDailySettlement,
+  listPrescriptions,
+  recordPayment,
+} from '@/api/tauri';
 import { exportHtmlAsPdf, printHtmlInIframe } from '@/utils/print';
 import { useCopyToPrescription } from '@/hooks/useCopyToPrescription';
 import { useCsvExport } from '@/hooks/useCsvExport';
-import type { PrescriptionItem, PrescriptionWithItems } from '@/types';
+import type { DailySettlement, PrescriptionItem, PrescriptionWithItems, SettlementItem } from '@/types';
+import { PAYMENT_METHODS, paymentLabel } from '@/constants/payment';
 import EmptyState from '@/components/EmptyState';
 import QueryErrorAlert from '@/components/QueryErrorAlert';
 import { formatError } from '@/utils/formatError';
@@ -68,6 +79,37 @@ export default function HistoryPage() {
   const [quickKey, setQuickKey] = useState<QuickKey | null>(null);
   const [detail, setDetail] = useState<PrescriptionWithItems | null>(null);
   const [printingId, setPrintingId] = useState<number | null>(null);
+
+  // 收款：历史页补收 + 开方后弹窗复用同一表单状态
+  const [payTarget, setPayTarget] = useState<PrescriptionWithItems | null>(null);
+  const [payAmount, setPayAmount] = useState<number | null>(null);
+  const [payMethod, setPayMethod] = useState('cash');
+  const [payOperator, setPayOperator] = useState('');
+  const [payNotes, setPayNotes] = useState('');
+  const payMutation = useMutation({
+    mutationFn: (vars: { id: number; amount: number }) =>
+      recordPayment(vars.id, vars.amount, payMethod, payOperator.trim() || undefined, payNotes.trim() || undefined),
+    onSuccess: (_id, vars) => {
+      message.success(`已收款 ¥${vars.amount.toFixed(2)}（${paymentLabel(payMethod)}）`);
+      queryClient.invalidateQueries({ queryKey: ['prescriptions'] });
+      queryClient.invalidateQueries({ queryKey: ['patient-prescriptions'] });
+      // 收款会影响日结、看板“今日营收”与统计页口径，须一并失效
+      queryClient.invalidateQueries({ queryKey: ['daily-settlement'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+      queryClient.invalidateQueries({ queryKey: ['statistics'] });
+      setPayTarget(null);
+    },
+    onError: (e: unknown) => message.error(formatError(e)),
+  });
+
+  // 收款日结：按日期汇总收款方式小计与明细
+  const [settleOpen, setSettleOpen] = useState(false);
+  const [settleDate, setSettleDate] = useState<Dayjs>(dayjs());
+  const { data: settlement, isFetching: settleFetching } = useQuery<DailySettlement>({
+    queryKey: ['daily-settlement', settleDate.format('YYYY-MM-DD')],
+    queryFn: () => getDailySettlement(settleDate.format('YYYY-MM-DD')),
+    enabled: settleOpen,
+  });
   const [exportingPdfId, setExportingPdfId] = useState<number | null>(null);
 
   // CSV 导出：复用统一 hook（统一保存机制、时间戳格式、提示文案）
@@ -240,6 +282,21 @@ export default function HistoryPage() {
         </Tag>
       ),
     },
+    {
+      title: '收款',
+      key: 'payment',
+      width: 80,
+      render: (_v: unknown, r: PrescriptionWithItems) =>
+        r.payment_id ? (
+          <Tag color="green" style={{ borderRadius: 4 }}>
+            {paymentLabel(r.payment_method)}
+          </Tag>
+        ) : (
+          <Tag color="orange" style={{ borderRadius: 4 }}>
+            未收
+          </Tag>
+        ),
+    },
     ...(showXxl
       ? [{ title: '开方人', dataIndex: 'created_by', key: 'created_by', width: 90 }]
       : []),
@@ -266,6 +323,22 @@ export default function HistoryPage() {
               onClick={() => setDetail(record)}
             />
           </Tooltip>
+          {!record.payment_id && (
+            <Tooltip title="收款">
+              <Button
+                type="text"
+                size="small"
+                icon={<WalletOutlined />}
+                onClick={() => {
+                  setPayTarget(record);
+                  setPayAmount(record.total_amount);
+                  setPayMethod('cash');
+                  setPayOperator('');
+                  setPayNotes('');
+                }}
+              />
+            </Tooltip>
+          )}
           <Tooltip title="复制到处方">
             <Button
               type="text"
@@ -294,7 +367,11 @@ export default function HistoryPage() {
           </Tooltip>
           <Popconfirm
             title="确认删除该处方？"
-            description="将回扣库存，此操作不可撤销"
+            description={
+              record.payment_id
+                ? `该处方已收款 ¥${record.total_amount.toFixed(2)}，删除将同时作废收款记录（请线下退款）并回扣库存，不可撤销`
+                : '将回扣库存，此操作不可撤销'
+            }
             onConfirm={() => deleteMutation.mutate(record.id!)}
             okText="删除"
             cancelText="取消"
@@ -420,13 +497,18 @@ export default function HistoryPage() {
               </Button>
             )}
           </Space>
-          <Button
-            icon={<ExportOutlined />}
-            onClick={handleExportCsv}
-            disabled={!data || data.length === 0}
-          >
-            导出 CSV
-          </Button>
+          <Space>
+            <Button icon={<WalletOutlined />} onClick={() => setSettleOpen(true)}>
+              收款日结
+            </Button>
+            <Button
+              icon={<ExportOutlined />}
+              onClick={handleExportCsv}
+              disabled={!data || data.length === 0}
+            >
+              导出 CSV
+            </Button>
+          </Space>
         </Space>
         <Table<PrescriptionWithItems>
           rowKey="id"
@@ -556,6 +638,130 @@ export default function HistoryPage() {
           </>
         )}
       </Drawer>
+
+      {/* 收款弹窗（历史页补收） */}
+      <Modal
+        title={`收款 · 处方 #${payTarget?.id ?? ''}`}
+        open={payTarget !== null}
+        onCancel={() => setPayTarget(null)}
+        footer={[
+          <Button key="cancel" onClick={() => setPayTarget(null)}>
+            取消
+          </Button>,
+          <Button
+            key="ok"
+            type="primary"
+            loading={payMutation.isPending}
+            onClick={() => {
+              const due = payTarget?.total_amount ?? 0;
+              // 0 元收款会让后端「待收」判定误以为已结清，且超过应收属录入错误，前端先拦
+              if (payAmount === null || !Number.isFinite(payAmount) || payAmount <= 0) {
+                message.error('收款金额必须大于 0');
+                return;
+              }
+              if (payAmount > due + 0.01) {
+                message.error(`实收金额不能超过应收金额 ¥${due.toFixed(2)}`);
+                return;
+              }
+              payMutation.mutate({ id: payTarget!.id!, amount: payAmount });
+            }}
+          >
+            确认收款 ¥{(payAmount ?? 0).toFixed(2)}
+          </Button>,
+        ]}
+        width={420}
+      >
+        <Descriptions column={1} size="small" style={{ marginBottom: 12 }}>
+          <Descriptions.Item label="患者">{payTarget?.patient_name || '—'}</Descriptions.Item>
+          <Descriptions.Item label="应收金额">
+            ¥{payTarget?.total_amount.toFixed(2) ?? '0.00'}
+          </Descriptions.Item>
+        </Descriptions>
+        <Form layout="vertical">
+          <Form.Item label="实收金额（元）" required style={{ marginBottom: 12 }}>
+            <InputNumber
+              min={0.01}
+              max={1_000_000}
+              step={0.01}
+              value={payAmount}
+              onChange={(v) => setPayAmount(v)}
+              style={{ width: '100%' }}
+              addonAfter="元"
+            />
+          </Form.Item>
+          <Form.Item label="收款方式" style={{ marginBottom: 12 }}>
+            <Radio.Group value={payMethod} onChange={(e) => setPayMethod(e.target.value)}>
+              {PAYMENT_METHODS.map((m) => (
+                <Radio.Button key={m.value} value={m.value}>
+                  {m.label}
+                </Radio.Button>
+              ))}
+            </Radio.Group>
+          </Form.Item>
+          <Space style={{ width: '100%' }} size={12} wrap>
+            <Input
+              placeholder="收款人（选填）"
+              value={payOperator}
+              maxLength={20}
+              style={{ width: 160 }}
+              onChange={(e) => setPayOperator(e.target.value)}
+            />
+            <Input
+              placeholder="备注（选填，如抹零）"
+              value={payNotes}
+              maxLength={50}
+              style={{ width: 200 }}
+              onChange={(e) => setPayNotes(e.target.value)}
+            />
+          </Space>
+        </Form>
+      </Modal>
+
+      {/* 收款日结弹窗 */}
+      <Modal
+        title="收款日结"
+        open={settleOpen}
+        onCancel={() => setSettleOpen(false)}
+        footer={null}
+        width={680}
+      >
+        <Space style={{ marginBottom: 16 }} wrap>
+          <DatePicker
+            value={settleDate}
+            onChange={(v) => v && setSettleDate(v)}
+            allowClear={false}
+          />
+          {settlement && (
+            <>
+              <Tag color="green">已收 {settlement.received_count} 笔 · ¥{settlement.received_total.toFixed(2)}</Tag>
+              {settlement.pending_count > 0 && (
+                <Tag color="orange">待收 {settlement.pending_count} 笔 · ¥{settlement.pending_total.toFixed(2)}</Tag>
+              )}
+              {settlement.by_method.map((m) => (
+                <Tag key={m.method} color="blue">
+                  {paymentLabel(m.method)} {m.count} 笔 · ¥{m.total_amount.toFixed(2)}
+                </Tag>
+              ))}
+            </>
+          )}
+        </Space>
+        <Table<SettlementItem>
+          rowKey="payment_id"
+          size="small"
+          loading={settleFetching}
+          dataSource={settlement?.items ?? []}
+          pagination={false}
+          locale={{ emptyText: <EmptyState title="该日期暂无收款记录" /> }}
+          columns={[
+            { title: '处方号', dataIndex: 'prescription_id', key: 'prescription_id', width: 80 },
+            { title: '患者', dataIndex: 'patient_name', key: 'patient_name' },
+            { title: '金额', dataIndex: 'amount', key: 'amount', width: 90, align: 'right' as const, render: (v: number) => `¥${v.toFixed(2)}` },
+            { title: '方式', dataIndex: 'method', key: 'method', width: 70, render: (m: string) => paymentLabel(m) },
+            { title: '收款人', dataIndex: 'operator', key: 'operator', width: 90 },
+            { title: '时间', dataIndex: 'paid_at', key: 'paid_at', width: 160 },
+          ]}
+        />
+      </Modal>
     </div>
   );
 }

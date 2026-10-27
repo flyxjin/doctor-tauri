@@ -75,6 +75,10 @@ export interface CreatePrescriptionInput extends Prescription {
 
 export interface PrescriptionWithItems extends Prescription {
   items: PrescriptionItem[];
+  /** 收款记录 id（null/undefined = 未收款） */
+  payment_id?: number | null;
+  /** 收款方式（cash/wechat/alipay/transfer/other） */
+  payment_method?: string | null;
 }
 
 export interface InventoryHistory {
@@ -311,4 +315,33 @@ export interface LegacyInstall {
   display_version: string;
   /** 当前运行的 exe 是否位于旧安装目录内（true = 尚未迁移到新版安装方式） */
   running_from_legacy: boolean;
+}
+
+/** 收款方式小计（日结用） */
+export interface PaymentMethodSummary {
+  method: string;
+  count: number;
+  total_amount: number;
+}
+
+/** 日结明细行（一笔收款） */
+export interface SettlementItem {
+  payment_id: number;
+  prescription_id: number;
+  patient_name: string;
+  amount: number;
+  method: string;
+  paid_at?: string | null;
+  operator: string;
+}
+
+/** 日结汇总（指定日期，localtime 口径） */
+export interface DailySettlement {
+  date: string;
+  received_count: number;
+  received_total: number;
+  pending_count: number;
+  pending_total: number;
+  by_method: PaymentMethodSummary[];
+  items: SettlementItem[];
 }

@@ -72,6 +72,10 @@ pub fn run() {
             commands::list_my_templates,
             commands::save_my_template,
             commands::delete_my_template,
+            commands::is_fresh_install,
+            // 收款与日结
+            commands::record_payment,
+            commands::get_daily_settlement,
             // 统计与看板
             commands::get_dashboard_data,
             commands::get_statistics,

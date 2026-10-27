@@ -2,6 +2,28 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/) 规范。
 
+## [1.13.0] - 2026-10-27 — 收款/日结 + 首次使用向导；三个高危缺陷修复
+
+### 新增
+
+- **收款与日结** — 处方开立时可登记实收金额（现金/微信/支付宝/转账/其他，允许向下抹零，不允许 0 元或超过应收），History 页新增「收款登记」弹窗与「日结」视图（已收/待收、按收款时间归日），处方列表显示收款状态；新增迁移 016 建立 `payments` 表（一处方一条，删除处方时同步清理）。
+- **首次使用向导** — 全新安装首次启动弹出三步向导（诊所信息 → 库存预警天数 → 完成），保存到 settings 表并写入 `first_run_done`，可在设置页重新配置。
+
+### 修复（重要）
+
+- **日结/看板/统计的时区错账** — 历史实现把本地墙上时间写入 `prescriptions.created_at` 之后又用 `date(created_at,'localtime')` 做二次时区转换，UTC+8 下 16:00~24:00 开立的处方会被统计到**次日**（日结、今日销售额、销售趋势、医生统计全部受影响）。现统一口径：**业务日期以本地墙上时间存储、直接按 `date(created_at)` 比较**，审计类时间戳（`payments.paid_at`、`inventory_history.created_at`、`operation_logs.created_at`）仍以 UTC 存储并以半开区间换算；新增 `normalize_local_datetime` 校验开方日期（支持 `YYYY-MM-DD` 与 `YYYY-MM-DD HH:MM:SS`），不再依赖列默认值。
+- **备份还原在 Windows 上必然失败** — 旧实现在 SQLite 连接仍持有时 `rename` 覆盖数据库文件，Windows 返回 `os error 5`（拒绝访问），还原功能实际不可用。现改为 `DbState::replace_with_file`：持写锁先把连接替换为内存库以释放文件句柄 → 清理 `-wal`/`-shm` → rename → 重开连接 → 补跑迁移；还原前自动生成 `medicine_system_pre_restore_<时间戳>` 备份，失败路径自动恢复原库并在错误信息中提示回退备份。
+- **收款金额校验缺失** — 后端此前允许 0 元或超过应收金额的收款（0 元会让"待收"判定误判为已结清，超额会让日结虚高）；现前后端都限制 `0 < 实收 <= 应收 + 0.01`，后端为最终防线。
+- **修改收款金额会刷新收款时间** — UPSERT 的 UPDATE 分支会写回 `paid_at = CURRENT_TIMESTAMP`，把历史收入挪到当天日结；现保留首次收款时间。
+- **出库金额浮点尾差** — `inventory_history` 出库金额未走 `round_amount`，累计后与处方金额差 0.01；已统一。
+- **前端构建失败** — 收款/日结与首次向导的未完成代码存在未导入的 `Form`/`Radio`、未定义的 `appSettings`/`queryClient`，`tsc` 报错使 `npm run build` 失败；已补齐并重跑类型检查。
+
+### 验证
+
+- `cargo test --lib`：85 passed / 0 failed（新增时区口径、收款校验、还原替换等回归测试）；
+- `npx tsc --noEmit`：0 error。
+- 注：`npm test`（vitest）与 NSIS 打包需在普通 Windows 终端执行（本机沙箱无法 spawn esbuild）。
+
 ## [1.12.2] - 2026-10-05 — 恢复自定义安装目录
 
 ### 优化

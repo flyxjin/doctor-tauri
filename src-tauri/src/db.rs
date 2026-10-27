@@ -69,6 +69,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "015_settings_my_templates",
         include_str!("../migrations/015_settings_my_templates.sql"),
     ),
+    (
+        "016_payments",
+        include_str!("../migrations/016_payments.sql"),
+    ),
 ];
 
 /// 统一的连接级 PRAGMA 调优配置（new/reopen 共用，避免两处配置漂移）
@@ -93,14 +97,20 @@ pub struct DbState {
     conn: Mutex<Connection>,
 }
 
+/// 打开连接并应用统一 PRAGMA（新建 / 重开 / 还原后重开共用，避免配置漂移）
+fn open_connection(path: &Path) -> Result<Connection, String> {
+    let conn = Connection::open(path).map_err(|e| format!("打开数据库失败: {e}"))?;
+    conn.execute_batch(CONNECTION_PRAGMAS)
+        .map_err(|e| format!("设置数据库 PRAGMA 失败: {e}"))?;
+    Ok(conn)
+}
+
 impl DbState {
     /// 打开（或创建）指定路径的数据库文件，并启用外键约束。
     ///
     /// 传入 `Path::new(":memory:")` 可创建内存数据库（用于单元测试）。
     pub fn new(path: &Path) -> Result<Self, String> {
-        let conn = Connection::open(path).map_err(|e| format!("打开数据库失败: {e}"))?;
-        conn.execute_batch(CONNECTION_PRAGMAS)
-            .map_err(|e| format!("设置数据库 PRAGMA 失败: {e}"))?;
+        let conn = open_connection(path)?;
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -171,16 +181,39 @@ impl DbState {
             .unwrap_or_else(|poison| poison.into_inner()))
     }
 
-    /// 重新打开数据库连接（用于备份恢复后刷新连接）
+    /// 备份还原：持锁完成「关闭旧连接 → 清理 WAL → 替换文件 → 重新打开」
     ///
-    /// 替换文件后，原连接持有的文件句柄和缓存已失效，必须重新打开
-    pub fn reopen(&self, path: &Path) -> Result<(), String> {
+    /// 顺序是硬要求：Windows 下 SQLite 持有 db 文件句柄，旧连接未关闭时
+    /// `std::fs::rename` 覆盖 `medicine_system.db` 必然失败（os error 5 拒绝访问）。
+    /// 持锁是并发要求：保证替换间隙没有其它命令拿到刚被关闭的连接（否则查询会报 no such table）。
+    /// 失败处理：清理或重命名失败时立即重开原库，应用仍可继续使用旧数据。
+    pub fn replace_with_file(&self, tmp_path: &Path, db_path: &Path) -> Result<(), String> {
         let mut guard = self.conn.lock().map_err(|_| "锁中毒".to_string())?;
-        let new_conn = Connection::open(path).map_err(|e| format!("重新打开数据库失败: {e}"))?;
-        new_conn
-            .execute_batch(CONNECTION_PRAGMAS)
-            .map_err(|e| format!("设置 PRAGMA 失败: {e}"))?;
-        *guard = new_conn;
+
+        // 1) 关闭旧连接，真正释放文件句柄
+        *guard = Connection::open_in_memory().map_err(|e| format!("关闭数据库连接失败: {e}"))?;
+
+        // 2) 清理旧库残留的 -wal/-shm：新连接打开新 .db 时若回放旧 WAL 帧会损坏数据。
+        //    NotFound 视为正常（多数情况下 SQLite 关闭连接时已删除）；其它错误中止还原，此时原库未动。
+        for ext in ["db-wal", "db-shm"] {
+            let sidecar = db_path.with_extension(ext);
+            if let Err(e) = std::fs::remove_file(&sidecar) {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    *guard = open_connection(db_path)?;
+                    return Err(format!("清理 {} 失败，已中止还原: {e}", sidecar.display()));
+                }
+            }
+        }
+
+        // 3) 原子替换；失败则恢复原库连接
+        if let Err(e) = std::fs::rename(tmp_path, db_path) {
+            *guard = open_connection(db_path)?;
+            return Err(format!("替换数据库文件失败: {e}"));
+        }
+
+        // 4) 用新文件重新打开
+        *guard = open_connection(db_path)
+            .map_err(|e| format!("还原后打开数据库失败，请重启应用: {e}"))?;
         Ok(())
     }
 }
@@ -240,15 +273,15 @@ mod tests {
             !tables.contains(&"data_version".to_string()),
             "data_version 死表应已被 011 迁移删除"
         );
-        // 业务表数量恰好 10 张（001 六张 + 003 patients + 009 批次回扣 + 015 设置/我的方剂）
+        // 业务表数量恰好 11 张（001 六张 + 003 patients + 009 批次回扣 + 015 设置/我的方剂 + 016 收款）
         let business_tables: Vec<_> = tables
             .iter()
             .filter(|t| !t.starts_with("sqlite_") && t.as_str() != "schema_migrations")
             .collect();
         assert_eq!(
             business_tables.len(),
-            10,
-            "业务表应为 10 张: {business_tables:?}"
+            11,
+            "业务表应为 11 张: {business_tables:?}"
         );
     }
 
@@ -453,5 +486,66 @@ mod tests {
             .query_row("PRAGMA foreign_keys", (), |row| row.get(0))
             .unwrap();
         assert_eq!(fk, 1, "外键约束应已启用");
+    }
+
+    /// 回归测试（v1.13.0）：还原必须在**关闭旧连接之后**再覆盖数据库文件。
+    ///
+    /// 历史 bug：restore_backup 先 `fs::rename` 再 `reopen`，而 Windows 下 SQLite 持有
+    /// db 文件句柄，旧连接未关闭时 rename 覆盖必然报 os error 5（拒绝访问），
+    /// 导致「还原备份」功能实际完全不可用。`replace_with_file` 持锁完成关闭→替换→重开。
+    #[test]
+    fn test_replace_with_file_while_connection_open() {
+        let dir = std::env::temp_dir().join(format!(
+            "medicine_system_restore_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("创建临时目录失败");
+        let db_path = dir.join("medicine_system.db");
+
+        // 当前库：正常打开并跑完迁移（连接保持打开，模拟应用运行中）
+        let state = DbState::new(&db_path).expect("打开数据库失败");
+        state.run_migrations().expect("执行迁移失败");
+
+        // 备份文件：独立连接写入标记表后关闭
+        let backup_src = dir.join("medicine_system_backup.db");
+        {
+            let conn = Connection::open(&backup_src).expect("创建备份库失败");
+            conn.execute_batch(
+                "CREATE TABLE restore_marker (id INTEGER PRIMARY KEY);
+                 INSERT INTO restore_marker (id) VALUES (42);",
+            )
+            .expect("写入备份库失败");
+        }
+
+        let tmp_path = db_path.with_extension("db.restoring");
+        std::fs::copy(&backup_src, &tmp_path).expect("复制备份失败");
+
+        // 关键断言：旧连接仍打开时替换必须成功（修复前 Windows 下会在此处失败）
+        state
+            .replace_with_file(&tmp_path, &db_path)
+            .expect("连接打开状态下替换数据库失败（Windows 文件占用问题未修复）");
+
+        {
+            let conn = state.lock().unwrap();
+            let marker: i64 = conn
+                .query_row("SELECT id FROM restore_marker", [], |r| r.get(0))
+                .expect("还原后应能读到备份中的数据");
+            assert_eq!(marker, 42);
+            // 旧库的表结构应已被整体替换
+            assert!(
+                conn.query_row("SELECT COUNT(*) FROM medicines", [], |r| {
+                    r.get::<_, i64>(0)
+                })
+                .is_err(),
+                "还原后旧库表结构应不存在"
+            );
+        }
+
+        drop(state);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

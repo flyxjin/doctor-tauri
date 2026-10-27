@@ -164,6 +164,12 @@ pub struct PrescriptionWithItems {
     #[serde(flatten)]
     pub prescription: Prescription,
     pub items: Vec<PrescriptionItem>,
+    /// 收款记录 id（None = 未收款）
+    #[serde(default)]
+    pub payment_id: Option<i64>,
+    /// 收款方式（cash/wechat/alipay/transfer/other；None = 未收款）
+    #[serde(default)]
+    pub payment_method: Option<String>,
 }
 
 /// 库存变更历史
@@ -291,6 +297,40 @@ pub struct DoctorStat {
     pub created_by: String,
     pub prescription_count: i64,
     pub total_amount: f64,
+}
+
+/// 收款方式小计（日结用）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PaymentMethodSummary {
+    /// cash/wechat/alipay/transfer/other
+    pub method: String,
+    pub count: i64,
+    pub total_amount: f64,
+}
+
+/// 日结明细行（一笔收款）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SettlementItem {
+    pub payment_id: i64,
+    pub prescription_id: i64,
+    pub patient_name: String,
+    pub amount: f64,
+    pub method: String,
+    pub paid_at: Option<String>,
+    pub operator: String,
+}
+
+/// 日结汇总（指定日期，localtime 口径）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DailySettlement {
+    pub date: String,
+    pub received_count: i64,
+    pub received_total: f64,
+    /// 当日开处方但未收款（挂账/待收）
+    pub pending_count: i64,
+    pub pending_total: f64,
+    pub by_method: Vec<PaymentMethodSummary>,
+    pub items: Vec<SettlementItem>,
 }
 
 // ==================== 批量导入 / 导出 ====================

@@ -3,7 +3,8 @@
 // 设计思路：
 // - 过敏史为自由文本（如"青霉素、海鲜、花生"），按常见分隔符拆分为关键词
 // - 校验两个维度：
-//   1) 药材名称直接命中过敏关键词（如患者对"人参"过敏，处方含"人参"）
+//   1) 药材名称/别名直接命中过敏关键词（如患者对"人参"过敏，处方含"人参"；
+//      患者对"北芪"过敏，处方含别名"北芪"的黄芪也应命中）
 //   2) 药材的 contraindication 字段提及过敏关键词（如药材禁忌写"青霉素过敏者禁用"）
 // - 采用子串匹配（非医学级 NLP），目的是提供安全提醒而非替代医生判断
 
@@ -38,10 +39,12 @@ interface ItemLike {
   medicine_name: string;
 }
 
-/** 药材库条目（只需 id 和 contraindication） */
+/** 药材库条目（只需 id、contraindication 与别名，用于过敏史比对） */
 interface MedicineLibLike {
   id: number | null;
   contraindication?: string | null;
+  /** 药材别名（多个用 / 分隔，如"甜草/国老"）；别名命中过敏史同样要预警 */
+  alias?: string | null;
 }
 
 /**
@@ -60,22 +63,30 @@ export function checkAllergy(
   const keywords = parseAllergyKeywords(patientAllergy);
   if (keywords.length === 0) return [];
 
-  // 构建 O(1) 查找表：medicine_id → contraindication
+  // 构建 O(1) 查找表：medicine_id → contraindication / 别名
   const contraindicationMap = new Map<number, string | null | undefined>();
+  const aliasMap = new Map<number, string>();
   if (Array.isArray(medicines)) {
     for (const m of medicines) {
-      if (m.id != null) contraindicationMap.set(m.id, m.contraindication);
+      if (m.id != null) {
+        contraindicationMap.set(m.id, m.contraindication);
+        aliasMap.set(m.id, m.alias ?? '');
+      }
     }
   } else {
-    for (const [id, m] of medicines) contraindicationMap.set(id, m.contraindication);
+    for (const [id, m] of medicines) {
+      contraindicationMap.set(id, m.contraindication);
+      aliasMap.set(id, m.alias ?? '');
+    }
   }
 
   const conflicts: AllergyConflict[] = [];
 
   for (const item of items) {
-    // 1) 药材名直接匹配过敏关键词
+    // 1) 药材名或别名直接匹配过敏关键词（患者常按别名记忆，如"对北芪过敏"）
+    const alias = aliasMap.get(item.medicine_id) ?? '';
     for (const kw of keywords) {
-      if (item.medicine_name.includes(kw)) {
+      if (item.medicine_name.includes(kw) || alias.includes(kw)) {
         conflicts.push({
           allergen: kw,
           medicine_name: item.medicine_name,

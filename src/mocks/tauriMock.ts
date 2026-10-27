@@ -7,16 +7,20 @@
 // 数据为《中国药典》常用中药材示例，仅供界面演示，不构成用药建议。
 
 import type {
+  AppSetting,
   BackupEntry,
   BatchImportResult,
   CompatibilityConflict,
   CreatePrescriptionInput,
+  DailySettlement,
   DashboardData,
+  DoctorStat,
   ExpiringBatch,
   Inventory,
   InventoryHistory,
   Medicine,
   MedicineImportRecord,
+  MyTemplate,
   OperationLog,
   Patient,
   PrescriptionItem,
@@ -26,6 +30,18 @@ import type {
 
 // ==================== 内存数据库 ====================
 
+/** 收款记录（一个处方最多一条，与后端 payments 表一致） */
+interface PaymentRecord {
+  id: number;
+  prescription_id: number;
+  amount: number;
+  method: string;
+  operator: string;
+  notes: string;
+  /** 首次收款时间；修改金额/方式时保留，避免日结跨日漂移 */
+  paid_at: string;
+}
+
 interface Db {
   medicines: Medicine[];
   inventory: Inventory[];
@@ -34,7 +50,11 @@ interface Db {
   patients: Patient[];
   logs: OperationLog[];
   backups: BackupEntry[];
-  nextId: { medicine: number; inventory: number; history: number; prescription: number; item: number; patient: number; log: number; backup: number };
+  /** app_settings 键值对（诊所抬头、误差天数、first_run_done 等） */
+  settings: Record<string, string>;
+  payments: PaymentRecord[];
+  templates: MyTemplate[];
+  nextId: { medicine: number; inventory: number; history: number; prescription: number; item: number; patient: number; log: number; backup: number; payment: number; template: number };
 }
 
 const now = () => {
@@ -128,6 +148,9 @@ const DIAGNOSES = [
 
 const DOCTORS = ['张大夫', '李大夫', '王大夫'];
 
+// 收款方式白名单（与后端 commands.rs PAYMENT_METHODS、src/constants/payment.ts 对齐）
+const PAY_METHODS = ['cash', 'wechat', 'alipay', 'transfer', 'other'];
+
 // ==================== 初始化种子数据 ====================
 
 function seedDb(): Db {
@@ -218,9 +241,11 @@ function seedDb(): Db {
   // 近 30 天处方：每天 0-3 张
   const prescriptions: (PrescriptionWithItems & { created_at: string })[] = [];
   const logs: OperationLog[] = [];
+  const payments: PaymentRecord[] = [];
   let prescId = 0;
   let itemId = 0;
   let logId = 0;
+  let payId = 0;
 
   for (let day = 29; day >= 0; day--) {
     const count = (day * 7 + 3) % 4; // 0-3 张
@@ -266,6 +291,19 @@ function seedDb(): Db {
         created_at: `${daysAgo(day)} ${String(8 + ((k * 3) % 9)).padStart(2, '0')}:${String((k * 17) % 60).padStart(2, '0')}:00`,
         items,
       });
+      // 最近 3 天的一半处方预置收款记录：让日结/已收标记在演示模式可见
+      if (day <= 2 && k % 2 === 0) {
+        payId += 1;
+        payments.push({
+          id: payId,
+          prescription_id: prescId,
+          amount: total,
+          method: PAY_METHODS[(day + k) % PAY_METHODS.length],
+          operator: DOCTORS[(day + k) % DOCTORS.length],
+          notes: '',
+          paid_at: prescriptions[prescriptions.length - 1].created_at,
+        });
+      }
       logId += 1;
       logs.push({
         id: logId,
@@ -302,6 +340,10 @@ function seedDb(): Db {
     patients,
     logs,
     backups,
+    // 演示模式初始无诊所抬头设置（向导会出现，但演示库已有患者/处方 → is_fresh_install=false）
+    settings: {},
+    payments,
+    templates: [],
     nextId: {
       medicine: medicines.length + 1,
       inventory: invId + 1,
@@ -311,6 +353,8 @@ function seedDb(): Db {
       patient: patients.length + 1,
       log: logId + 1,
       backup: 3,
+      payment: payId + 1,
+      template: 1,
     },
   };
 }
@@ -589,9 +633,15 @@ const handlers: Record<string, Handler> = {
     }
     if (startDate) list = list.filter((p) => p.created_at.slice(0, 10) >= startDate);
     if (endDate) list = list.filter((p) => p.created_at.slice(0, 10) <= endDate);
+    // 附带收款信息：前端据此隐藏已收款处方的「补收」按钮
+    const payMap = new Map(db.payments.map((p) => [p.prescription_id, p]));
     return list
       .sort((a, b) => b.id! - a.id!)
-      .slice(0, (limit as number) ?? 500);
+      .slice(0, (limit as number) ?? 500)
+      .map((p) => {
+        const pay = p.id != null ? payMap.get(p.id) : undefined;
+        return { ...p, payment_id: pay?.id ?? null, payment_method: pay?.method ?? null };
+      });
   },
 
   create_prescription: ({ input }) => {
@@ -867,6 +917,213 @@ const handlers: Record<string, Handler> = {
   install_update: () => {
     throw new Error('演示模式下不支持安装更新');
   },
+
+  // ==================== 补齐 src/api/tauri.ts 实际调用的全部命令 ====================
+  // 与本文件早期 handler 合并后覆盖 api/tauri.ts 的 47 个命令；其中 download_update/
+  // install_update 仍刻意抛错（真实系统动作无法在浏览器模拟），其余均可用内存数据演示。
+
+  // 单批次改价（库存页行内改价）
+  update_inventory_price: ({ inventoryId, price }) => {
+    const inv = db.inventory.find((v) => v.id === inventoryId);
+    if (!inv) throw new Error(`库存批次 id=${inventoryId} 不存在`);
+    const next = Number(price);
+    if (!Number.isFinite(next) || next < 0) throw new Error('单价不能为负数');
+    inv.price = Math.round(next * 100) / 100;
+    inv.updated_at = now();
+    pushLog('UPDATE', 'inventory', inv.id!, `批次改价: ${medicineName(inv.medicine_id)} ¥${inv.price}`);
+    return null;
+  },
+
+  // 按分类批量调价：mode=set 设为固定价，percent 按现价浮动百分比
+  batch_update_price: ({ category, mode, value }) => {
+    const cat = String(category ?? '');
+    const val = Number(value);
+    if (!Number.isFinite(val)) throw new Error('调价数值无效');
+    const affected = db.inventory.filter((inv) => {
+      const m = db.medicines.find((x) => x.id === inv.medicine_id);
+      return m?.category === cat;
+    });
+    for (const inv of affected) {
+      const next = mode === 'percent' ? inv.price * (1 + val / 100) : val;
+      inv.price = Math.max(0.01, Math.round(next * 100) / 100);
+      inv.updated_at = now();
+    }
+    pushLog(
+      'UPDATE',
+      'inventory',
+      0,
+      `批量调价: ${cat} ${mode === 'percent' ? `${val}%` : `¥${val}`}，影响 ${affected.length} 个批次`,
+    );
+    return affected.length;
+  },
+
+  // 医师开方量统计（与后端 get_doctor_stats 同口径：按 created_by 聚合）
+  get_doctor_stats: ({ startDate, endDate }) => {
+    const start = String(startDate ?? '');
+    const end = String(endDate ?? '');
+    const map = new Map<string, DoctorStat>();
+    for (const p of db.prescriptions) {
+      const d = p.created_at.slice(0, 10);
+      if (d < start || d > end) continue;
+      const cur = map.get(p.created_by) ?? {
+        created_by: p.created_by,
+        prescription_count: 0,
+        total_amount: 0,
+      };
+      cur.prescription_count += 1;
+      cur.total_amount += p.total_amount;
+      map.set(p.created_by, cur);
+    }
+    return [...map.values()]
+      .map((s) => ({ ...s, total_amount: Math.round(s.total_amount * 100) / 100 }))
+      .sort((a, b) => b.total_amount - a.total_amount);
+  },
+
+  // 应用设置（诊所抬头/效期预警天数/首次向导标记）
+  get_app_settings: () =>
+    Object.entries(db.settings)
+      .map(([key, value]): AppSetting => ({ key, value }))
+      .sort((a, b) => a.key.localeCompare(b.key)),
+
+  set_app_setting: ({ key, value }) => {
+    const k = String(key ?? '').trim();
+    if (!k) throw new Error('设置项 key 不能为空');
+    db.settings[k] = String(value ?? '');
+    pushLog('UPDATE', 'setting', 0, `更新设置: ${k}`);
+    return null;
+  },
+
+  // 是否全新安装（无患者且无处方）；演示库已有种子数据 → 恒为 false，向导不会弹出
+  is_fresh_install: () => db.patients.length === 0 && db.prescriptions.length === 0,
+
+  // ==================== 收款与日结（与 016_payments 迁移 + commands.rs 同口径） ====================
+
+  record_payment: ({ prescriptionId, amount, method, operator, notes }) => {
+    const pid = prescriptionId as number;
+    const p = db.prescriptions.find((v) => v.id === pid);
+    if (!p) throw new Error(`处方 id=${pid} 不存在`);
+    const m = String(method ?? '');
+    if (!PAY_METHODS.includes(m)) throw new Error(`未知收款方式: ${m}`);
+    const amt = Math.round(Number(amount) * 100) / 100;
+    // 与后端 record_payment_impl 一致：拒绝 0 元（会被误判为已结清）与超应收，0.01 浮点容差
+    if (!Number.isFinite(amt) || amt <= 0) throw new Error('收款金额必须大于 0');
+    if (amt > Math.round(p.total_amount * 100) / 100 + 0.01) {
+      throw new Error(`收款金额不能超过应收金额 ¥${p.total_amount.toFixed(2)}`);
+    }
+    const existing = db.payments.find((x) => x.prescription_id === pid);
+    if (existing) {
+      // 修改金额/方式：保留首次 paid_at，避免「补录」把收入挪到别的日结日
+      existing.amount = amt;
+      existing.method = m;
+      existing.operator = String(operator ?? '');
+      existing.notes = String(notes ?? '');
+      pushLog('UPDATE', 'payment', existing.id, `修改收款: 处方 #${pid} ¥${amt.toFixed(2)}`);
+      return existing.id;
+    }
+    const id = db.nextId.payment++;
+    db.payments.push({
+      id,
+      prescription_id: pid,
+      amount: amt,
+      method: m,
+      operator: String(operator ?? ''),
+      notes: String(notes ?? ''),
+      paid_at: now(),
+    });
+    pushLog('CREATE', 'payment', id, `收款: 处方 #${pid} ¥${amt.toFixed(2)}`);
+    return id;
+  },
+
+  get_daily_settlement: ({ date }) => {
+    const d = String(date ?? '');
+    const paid = db.payments.filter((p) => p.paid_at.slice(0, 10) === d);
+    const items = paid
+      .map((pay) => {
+        const pres = db.prescriptions.find((p) => p.id === pay.prescription_id);
+        return {
+          payment_id: pay.id,
+          prescription_id: pay.prescription_id,
+          patient_name: pres?.patient_name ?? '',
+          amount: pay.amount,
+          method: pay.method,
+          paid_at: pay.paid_at,
+          operator: pay.operator,
+        };
+      })
+      .sort((a, b) => b.payment_id - a.payment_id);
+    const byMethodMap = new Map<string, { method: string; count: number; total_amount: number }>();
+    for (const it of items) {
+      const cur = byMethodMap.get(it.method) ?? { method: it.method, count: 0, total_amount: 0 };
+      cur.count += 1;
+      cur.total_amount += it.amount;
+      byMethodMap.set(it.method, cur);
+    }
+    const paidIds = new Set(items.map((i) => i.prescription_id));
+    const pending = db.prescriptions.filter(
+      (p) => p.created_at.slice(0, 10) === d && p.id != null && !paidIds.has(p.id),
+    );
+    const settlement: DailySettlement = {
+      date: d,
+      received_count: items.length,
+      received_total: Math.round(items.reduce((s, i) => s + i.amount, 0) * 100) / 100,
+      pending_count: pending.length,
+      pending_total: Math.round(pending.reduce((s, p) => s + p.total_amount, 0) * 100) / 100,
+      by_method: [...byMethodMap.values()]
+        .map((v) => ({ ...v, total_amount: Math.round(v.total_amount * 100) / 100 }))
+        .sort((a, b) => b.total_amount - a.total_amount),
+      items,
+    };
+    return settlement;
+  },
+
+  // ==================== 我的方剂（医生个人模板） ====================
+
+  list_my_templates: () => db.templates,
+
+  save_my_template: ({ name, description, indication, itemsJson }) => {
+    const tplName = String(name ?? '').trim();
+    if (!tplName) throw new Error('方剂名称不能为空');
+    let items: MyTemplate['items'] = [];
+    try {
+      const parsed: unknown = JSON.parse(String(itemsJson ?? '[]'));
+      if (Array.isArray(parsed)) items = parsed as MyTemplate['items'];
+    } catch {
+      items = [];
+    }
+    if (items.length === 0) throw new Error('至少需要一味药材');
+    const existing = db.templates.find((t) => t.name === tplName);
+    if (existing) {
+      existing.description = String(description ?? '');
+      existing.indication = String(indication ?? '');
+      existing.items = items;
+      pushLog('UPDATE', 'my_template', existing.id ?? 0, `更新我的方剂: ${tplName}`);
+      return existing.id ?? 0;
+    }
+    const id = db.nextId.template++;
+    db.templates.push({
+      id,
+      name: tplName,
+      description: String(description ?? ''),
+      indication: String(indication ?? ''),
+      items,
+    });
+    pushLog('CREATE', 'my_template', id, `保存我的方剂: ${tplName}`);
+    return id;
+  },
+
+  delete_my_template: ({ id }) => {
+    const tplId = id as number;
+    const idx = db.templates.findIndex((t) => t.id === tplId);
+    if (idx < 0) throw new Error(`我的方剂 id=${tplId} 不存在`);
+    const removed = db.templates.splice(idx, 1)[0];
+    pushLog('DELETE', 'my_template', tplId, `删除我的方剂: ${removed.name}`);
+    return null;
+  },
+
+  // 旧版安装迁移相关：浏览器演示环境不存在注册表/安装目录，返回「未检测到」
+  detect_legacy_install: () => null,
+  // 演示模式无 Windows「安装的应用」面板可打开，返回成功避免阻塞流程
+  open_uninstall_panel: () => null,
 };
 
 // ==================== 辅助 ====================

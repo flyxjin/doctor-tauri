@@ -1,5 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { App, Button, Layout, Menu, Modal, Table, Tag, Typography, Spin } from 'antd';
+import {
+  App,
+  Button,
+  Input,
+  InputNumber,
+  Layout,
+  Menu,
+  Modal,
+  Space,
+  Steps,
+  Table,
+  Tag,
+  Typography,
+  Spin,
+} from 'antd';
 import {
   DashboardOutlined,
   MedicineBoxOutlined,
@@ -18,13 +32,16 @@ import {
 } from '@ant-design/icons';
 import type { MenuProps } from 'antd';
 import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   checkAndDownloadSilently,
   detectLegacyInstall,
+  getAppSettings,
   installUpdate,
+  isFreshInstall,
   listBackups,
   openUninstallPanel,
+  setAppSetting,
 } from '@/api/tauri';
 import { formatFileSize } from '@/utils/format';
 import { formatError } from '@/utils/formatError';
@@ -83,6 +100,7 @@ export default function MainLayout() {
   const location = useLocation();
   const navigate = useNavigate();
   const { message, modal } = App.useApp();
+  const queryClient = useQueryClient();
   const { mode: themeMode, toggle: toggleTheme } = useThemeMode();
   const [installing, setInstalling] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
@@ -100,6 +118,96 @@ export default function MainLayout() {
   });
   const legacyInstallRef = useRef<LegacyInstall | null>(null);
   legacyInstallRef.current = legacyInstall ?? null;
+
+  // 全局设置（诊所信息 / 效期预警天数 / 向导完成标记）：与系统设置页共享同一份缓存
+  const { data: appSettings } = useQuery({
+    queryKey: ['app-settings'],
+    queryFn: getAppSettings,
+    staleTime: 5 * 60 * 1000,
+  });
+
+  // 首次使用向导：全新安装（无患者无处方）且未完成过向导时弹出
+  const { data: freshInstall } = useQuery({
+    queryKey: ['fresh-install'],
+    queryFn: isFreshInstall,
+    staleTime: Infinity,
+  });
+  const [wizardOpen, setWizardOpen] = useState(false);
+  const [wizardStep, setWizardStep] = useState(0);
+  const [wizClinicName, setWizClinicName] = useState('');
+  const [wizClinicAddress, setWizClinicAddress] = useState('');
+  const [wizClinicPhone, setWizClinicPhone] = useState('');
+  const [wizExpiryDays, setWizExpiryDays] = useState<number>(30);
+  const [wizSaving, setWizSaving] = useState(false);
+  const wizardHandledRef = useRef(false);
+
+  useEffect(() => {
+    if (wizardHandledRef.current) return;
+    if (freshInstall === undefined || appSettings === undefined) return;
+    const done = appSettings.find((s) => s.key === 'first_run_done')?.value === '1';
+    if (freshInstall && !done) {
+      setWizardOpen(true);
+      setWizardStep(0);
+    }
+    wizardHandledRef.current = true;
+  }, [freshInstall, appSettings]);
+
+  // 向导打开时回填已有设置，避免重复录入（例如门诊信息已在设置页填过）
+  useEffect(() => {
+    if (!wizardOpen || !appSettings) return;
+    const read = (key: string) => appSettings.find((s) => s.key === key)?.value ?? '';
+    setWizClinicName(read('clinic_name'));
+    setWizClinicAddress(read('clinic_address'));
+    setWizClinicPhone(read('clinic_phone'));
+    const days = Number(read('expiry_warn_days'));
+    setWizExpiryDays(Number.isFinite(days) && days > 0 ? Math.min(365, Math.round(days)) : 30);
+  }, [wizardOpen, appSettings]);
+
+  const goWizardNext = () => setWizardStep((s) => Math.min(s + 1, 2));
+  const goWizardPrev = () => setWizardStep((s) => Math.max(s - 1, 0));
+
+  const saveWizClinic = async (): Promise<boolean> => {
+    try {
+      const days = Math.min(365, Math.max(1, Math.round(wizExpiryDays) || 30));
+      await setAppSetting('clinic_name', wizClinicName.trim());
+      await setAppSetting('clinic_address', wizClinicAddress.trim());
+      await setAppSetting('clinic_phone', wizClinicPhone.trim());
+      await setAppSetting('expiry_warn_days', String(days));
+      return true;
+    } catch (e) {
+      message.error(`保存诊所信息失败：${formatError(e)}`);
+      return false;
+    }
+  };
+
+  /**
+   * 结束向导。
+   * - skip=true：用户主动跳过/关闭，仅写入 first_run_done 标记；
+   * - skip=false：保存诊所信息 + 预警天数后再写标记。
+   * 标记写入失败也不阻塞主界面：关闭向导并提示稍后在设置页重试。
+   */
+  const finishWizard = async (skip = false) => {
+    setWizSaving(true);
+    try {
+      if (!skip) {
+        const saved = await saveWizClinic();
+        // 保存失败则留在向导，用户可重试或选择跳过
+        if (!saved) return;
+      }
+      await setAppSetting('first_run_done', '1');
+      await queryClient.invalidateQueries({ queryKey: ['app-settings'] });
+      setWizardOpen(false);
+      message.success(
+        skip ? '已跳过向导，可随时在「系统设置」补充诊所信息' : '基础设置完成，开始使用吧',
+      );
+    } catch (e) {
+      // 标记失败不阻塞主界面：关闭向导，仅提示
+      setWizardOpen(false);
+      message.warning(`向导状态保存失败：${formatError(e)}，可稍后在「系统设置」重试`);
+    } finally {
+      setWizSaving(false);
+    }
+  };
 
   // 路由切换时内容区回到顶部（滚动容器是 Content，须手动复位）
   useEffect(() => {
@@ -478,6 +586,111 @@ export default function MainLayout() {
           提示：Ctrl+1 对应菜单第一项「首页概览」，依次类推至 Ctrl+9「系统设置」。
           数据备份与软件更新位于「系统设置」页。
         </Typography.Paragraph>
+      </Modal>
+
+      {/* 首次使用向导：三步完成诊所信息与库存预警设置（可跳过，之后随时可在设置页修改） */}
+      <Modal
+        title="欢迎使用中药材销售管理系统"
+        open={wizardOpen}
+        onCancel={() => void finishWizard(true)}
+        closable={!wizSaving}
+        maskClosable={false}
+        keyboard={false}
+        width={520}
+        footer={[
+          <Button
+            key="skip"
+            type="link"
+            disabled={wizSaving}
+            onClick={() => void finishWizard(true)}
+          >
+            {wizardStep === 0 ? '跳过向导' : '取消'}
+          </Button>,
+          <Button key="prev" disabled={wizardStep === 0 || wizSaving} onClick={goWizardPrev}>
+            上一步
+          </Button>,
+          wizardStep < 2 ? (
+            <Button key="next" type="primary" onClick={goWizardNext}>
+              下一步
+            </Button>
+          ) : (
+            <Button
+              key="done"
+              type="primary"
+              loading={wizSaving}
+              onClick={() => void finishWizard(false)}
+            >
+              完成
+            </Button>
+          ),
+        ]}
+      >
+        <Steps
+          size="small"
+          current={wizardStep}
+          items={[{ title: '诊所信息' }, { title: '预警设置' }, { title: '完成' }]}
+          style={{ marginBottom: 24 }}
+        />
+        {wizardStep === 0 && (
+          <Space direction="vertical" size={12} style={{ width: '100%' }}>
+            <Typography.Paragraph type="secondary" style={{ marginBottom: 0 }}>
+              以下信息会打印在处方单抬头上，可稍后在「系统设置」中修改。
+            </Typography.Paragraph>
+            <Input
+              placeholder="诊所名称，例如：仁和中医诊所"
+              value={wizClinicName}
+              maxLength={50}
+              allowClear
+              onChange={(e) => setWizClinicName(e.target.value)}
+            />
+            <Input
+              placeholder="诊所地址（选填）"
+              value={wizClinicAddress}
+              maxLength={100}
+              allowClear
+              onChange={(e) => setWizClinicAddress(e.target.value)}
+            />
+            <Input
+              placeholder="联系电话（选填）"
+              value={wizClinicPhone}
+              maxLength={30}
+              allowClear
+              onChange={(e) => setWizClinicPhone(e.target.value)}
+            />
+          </Space>
+        )}
+        {wizardStep === 1 && (
+          <Space direction="vertical" size={12} style={{ width: '100%' }}>
+            <Typography.Paragraph type="secondary" style={{ marginBottom: 0 }}>
+              库存批次距离到期不足该天数时，首页与库存页会提前预警，便于优先销售近效期药材。
+            </Typography.Paragraph>
+            <Space>
+              <span>预警天数</span>
+              <InputNumber
+                min={1}
+                max={365}
+                precision={0}
+                value={wizExpiryDays}
+                onChange={(v) => setWizExpiryDays(typeof v === 'number' ? v : 30)}
+                addonAfter="天"
+                style={{ width: 140 }}
+              />
+            </Space>
+          </Space>
+        )}
+        {wizardStep === 2 && (
+          <Space direction="vertical" size={8} style={{ width: '100%' }}>
+            <Typography.Paragraph style={{ marginBottom: 0 }}>
+              点击「完成」保存以上设置并关闭向导。
+            </Typography.Paragraph>
+            <Typography.Text type="secondary">
+              诊所：{wizClinicName.trim() || '未填写'} · 库存预警：{wizExpiryDays} 天
+            </Typography.Text>
+            <Typography.Text type="secondary">
+              向导只会在全新安装后出现一次，之后可在「系统设置」页随时修改。
+            </Typography.Text>
+          </Space>
+        )}
       </Modal>
     </Layout>
   );

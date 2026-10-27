@@ -56,9 +56,11 @@
   - **老数据**（009 迁移前无明细）：各行独立整量回扣到 fallback 批次（"初始库存"或第一批次）；
   - 所有批次均已删除时懒创建"退库恢复"批次接住回扣量（防静默丢失）。
 
-### 3.3 时区约定（易踩坑）
-- `prescriptions` / `inventory_history` / `operation_logs` 的 `created_at` 以 **UTC** 存储（`CURRENT_TIMESTAMP` 默认值）；
-- 查询侧涉及"今天/日期范围"的必须转到本地口径：聚合用 `date(created_at,'localtime')`，范围过滤用半开区间 `created_at >= datetime(?,'utc') AND < datetime(?,'+1 day','utc')`（同时保住索引）；
+### 3.3 时间口径约定（易踩坑，v1.13.0 统一）
+时间字段分两类，**不可混用**：
+- **业务日期** `prescriptions.created_at`：存**本地墙上时间**（前端 DatePicker 传入 `YYYY-MM-DD HH:MM:SS`，后端经 `normalize_local_datetime` 校验并补全；缺省取 `chrono::Local::now()`，不再依赖列默认值）。日结、看板、统计等"某天/某区间"直接 `date(created_at)` 与本地日期比较，**不得再叠加 `'localtime'`/`'utc'` 换算**（历史 bug：写入已是本地时间又转一次，UTC+8 下 16:00 之后的处方被统计到次日）。
+- **审计时间戳** `payments.paid_at`、`inventory_history.created_at`、`operation_logs.created_at`、各表 `updated_at`：存 **UTC**（`CURRENT_TIMESTAMP`）。按本地日期筛选时用半开区间 `col >= datetime(?,'utc') AND col < datetime(?,'+1 day','utc')`（同时保住索引）。
+- 回归测试：`test_business_date_is_local_wall_clock`、`test_normalize_local_datetime`。
 - 例外：`patients` 表建表即用 `datetime('now','localtime')`（历史遗留），新查询勿混用两种口径。
 
 ### 3.4 金额与浮点
@@ -67,12 +69,14 @@
 
 ### 3.5 数据库迁移
 - 新增迁移：写 `migrations/NNN_描述.sql` → 在 `db.rs` 的 `MIGRATIONS` 数组按序注册（`include_str!` 编译期嵌入）；
-- 幂等：`schema_migrations` 记录已应用版本；恢复旧备份后会自动补跑迁移（`restore_backup` 内）。
+- 幂等：`schema_migrations` 记录已应用版本；每个迁移文件在 `unchecked_transaction` 内执行；恢复旧备份后会自动补跑迁移（`restore_backup` 内）；
+- 当前 16 个迁移（001 ~ 016）：016 为收款表 `payments`（一处方一条，`prescription_id` UNIQUE），删除处方时先物理删该行。
 
 ### 3.6 备份体系
 - 手动：`create_backup` 命令；自动：每日首次启动若当天无备份则静默创建 `medicine_system_auto_*`；
 - 仅自动备份参与保留策略（14 份），手动备份永不清理；
-- 每份备份附 SHA256 清单（`.json`），还原前校验。
+- 每份备份附 SHA256 清单（`.json`），还原前校验；
+- **还原顺序（v1.13.0 修复）**：`restore_backup` → 还原前自动备份 `medicine_system_pre_restore_<时间戳>` → 复制为 `*.db.restoring` 并校验 SHA256 → `DbState::replace_with_file`：持锁把旧连接替换为内存库以**真正释放 Windows 文件句柄** → 删 `-wal`/`-shm` → rename 覆盖 → 重开连接 → 补跑迁移。旧实现在连接仍打开时就 rename，Windows 下必报 `os error 5`（回归测试 `test_replace_with_file_while_connection_open`）。
 
 ### 3.7 自动更新链路（updater.rs）
 `check_for_update`（Gitee API，解析 .exe 资产与 .sha256 侧车）→ `is_newer_version`（语义化分段补齐比较）→ `download_update`（**URL 白名单 gitee.com** + 大小校验 + SHA256 校验）→ `install_update`（**路径必须 canonicalize 在 downloads/ 内**）。三层校验是纵深防御：即使 renderer 被注入也无法借 IPC 拉取/执行任意程序。Release 侧由 `.github/workflows/release.yml` 产出 `.sha256` 侧车并可选签名。
@@ -89,9 +93,10 @@
 
 | 层 | 位置 | 数量 | 覆盖 |
 |----|------|------|------|
-| 后端 | `commands.rs` 内 `mod tests` | 76 | FEFO 顺序/跨批回扣/双重回扣回归/删除回退/导入规则/校验和/URL 白名单/日期校验/CSV 注入 |
-| 后端 | `backup.rs` / `db.rs` / `updater.rs` | 3+若干 | 备份往返与保留策略 / 迁移幂等 / 版本比较与 SHA256 解析 |
-| 前端 | `src/**/*.test.ts` | 79 | CSV 往返（引号内换行/注入防护）/ 剂量解析 / 过敏匹配 / 库存聚合 / 模板服务 |
+| 后端 | `commands.rs` 内 `mod tests` | 37 | FEFO 顺序/跨批回扣/双重回扣回归/删除回退/导入规则/求和校验/URL 白名单/日期校验/本地业务日期/收款校验/CSV 注入 |
+| 后端 | `compatibility.rs` | 26 | 旧库识别与兼容迁移（缺失表/列/索引的补齐与幂等） |
+| 后端 | `backup.rs` / `db.rs` / `updater.rs` | 3 + 9 + 10 | 备份往返与保留策略 / 迁移幂等与还原替换 / 版本比较与 SHA256 解析 |
+| 前端 | `src/**/*.test.ts` | 84 | CSV 往返（引号内换行/注入防护）/ 剂量解析 / 过敏匹配 / 库存聚合 / 模板服务 / 打印模板 |
 
 运行：`npm test`（vitest）、`cargo test --lib`；门禁：CI 同时跑 `tsc` / `eslint` / `cargo clippy -D warnings` / `cargo fmt --check`。
 

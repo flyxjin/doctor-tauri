@@ -30,6 +30,11 @@ pnpm-debug.log*
 # Tauri 构建产物
 src-tauri/target
 src-tauri/gen
+# 临时 CARGO_TARGET_DIR（沙箱内验证用）
+.cargo-check-target/
+
+# 本地临时目录（AI 助手脚本/日志）
+.dsh-tmp/
 
 # 本地数据库文件（仅开发期生成）
 *.db

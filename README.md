@@ -1,8 +1,8 @@
-# 中药材销售管理系统 v1.9.1
+# 中药材销售管理系统 v1.13.0
 
 > 面向中医诊所 / 中药房的桌面端开方与销售管理软件，内置 488 味药材库、169 张经典方剂模板、十八反十九畏配伍禁忌实时预警、患者过敏史冲突检测、批次效期 FEFO 出库。
 
-基于 **Tauri 2.x + React 18 + Rust** 构建，安装包仅 3 MB，启动秒开，原生 Windows 体验。
+基于 **Tauri 2.x + React 19 + Rust** 构建，安装包仅 3 MB，启动秒开，原生 Windows 体验。
 
 ---
 
@@ -24,13 +24,13 @@
 
 | 层 | 技术 | 说明 |
 |----|------|------|
-| 后端 | Rust + Tauri 2.x | `#[tauri::command]` 暴露 37 个 IPC 命令 |
-| 数据库 | rusqlite (bundled SQLite) | WAL 模式 + 5 项 PRAGMA 优化，8 张业务表 |
-| 前端 | React 18 + TypeScript 严格模式 | 函数组件 + Hooks |
+| 后端 | Rust + Tauri 2.x | `#[tauri::command]` 暴露 44 个 IPC 命令 |
+| 数据库 | rusqlite (bundled SQLite) | WAL 模式 + 5 项 PRAGMA 优化，9 张业务表 |
+| 前端 | React 19 + TypeScript 严格模式 | 函数组件 + Hooks |
 | UI 库 | Ant Design 5.x | 中文 locale，路由懒加载，侧边栏可折叠 |
 | 状态 | TanStack Query 5 | 服务端状态 + 自动失效 + staleTime 分级缓存 |
 | 构建 | Vite 5 | 生产产物分包：antd / react / query / icons / date 五 vendor chunk |
-| 测试 | Vitest + cargo test | 前端 75 测试 + 后端 76 测试 |
+| 测试 | Vitest + cargo test | 前端 84 测试 + 后端 85 测试 |
 
 ---
 
@@ -59,7 +59,7 @@ npm run tauri:build
 ```
 
 产物位置：
-- **NSIS 安装包**：`src-tauri/target/release/bundle/nsis/中药材销售管理系统_1.1.0_x64-setup.exe`（约 3 MB）
+- **NSIS 安装包**：`src-tauri/target/release/bundle/nsis/中药材销售管理系统_1.13.0_x64-setup.exe`（约 3 MB）
 - **便携 EXE**：`src-tauri/target/release/medicine-system.exe`（约 7 MB）
 
 > NSIS 安装包采用 `currentUser` 模式（v1.12.0 起），安装到当前用户的应用目录（**无需管理员权限**，更新全程免 UAC 弹窗），简体中文向导，支持 `/S` 静默安装参数。旧版（v1.11.0 及之前）为 `perMachine` 全机安装，升级后软件会自动检测旧版残留并引导清理。
@@ -69,7 +69,7 @@ npm run tauri:build
 版本号以 `package.json` 为单一事实源（SSOT），通过 `scripts/sync-version.mjs` 自动同步到：
 
 ```
-package.json → Cargo.toml / tauri.conf.json / install.bat / distrib/install.bat / Settings.tsx / MainLayout.tsx
+package.json → src-tauri/Cargo.toml / install.bat / distrib/install.bat
 ```
 
 修改版本号后执行：
@@ -172,7 +172,7 @@ npm run version:sync
 
 ## 数据库设计
 
-数据库文件位于 `%APPDATA%\com.medicine.system\medicine_system.db`，8 张业务表 + 1 张迁移追踪表：
+数据库文件位于 `%APPDATA%\com.medicine.system\medicine_system.db`，9 张业务表 + 1 张迁移追踪表：
 
 | 表名 | 用途 |
 |------|------|
@@ -184,9 +184,10 @@ npm run version:sync
 | `inventory_history` | 库存变更历史（入库 / 出库 / 退库 + 操作人 + 金额） |
 | `patients` | 患者档案（姓名 / 性别 / 年龄 / 过敏史 / 病史等） |
 | `operation_logs` | 操作日志（CREATE / UPDATE / DELETE / STOCK / IMPORT） |
+| `payments` | 收款记录（实收金额 / 方式 / 操作人 / 收款时间，一处方一条） |
 | `schema_migrations` | SQL 迁移版本追踪（幂等执行） |
 
-迁移脚本位于 `src-tauri/migrations/`（11 个文件），编译期 `include_str!` 嵌入二进制，启动时自动执行未应用的迁移。
+迁移脚本位于 `src-tauri/migrations/`（16 个文件），编译期 `include_str!` 嵌入二进制，启动时自动执行未应用的迁移。
 
 ### SQLite 性能优化
 
@@ -218,7 +219,7 @@ PRAGMA foreign_keys = ON;        -- 外键级联
 ```
 tauri_app/
 ├── src/                          # React 前端
-│   ├── api/tauri.ts              # Tauri invoke 封装（37 个命令）
+│   ├── api/tauri.ts              # Tauri invoke 封装（44 个命令）
 │   ├── components/               # EmptyState / ErrorBoundary / StatCard / TrendChart / QueryErrorAlert 等
 │   ├── data/                     # 处方模板 JSON
 │   ├── hooks/                    # useCrudMutations / useCsvExport / useCopyToPrescription
@@ -239,12 +240,12 @@ tauri_app/
 ├── src-tauri/                    # Rust 后端
 │   ├── src/
 │   │   ├── lib.rs                # 应用入口 + 命令注册
-│   │   ├── commands.rs           # 37 个 Tauri 命令 + 单元测试（含回扣回归/SHA256/URL 白名单等）
+│   │   ├── commands.rs           # 44 个 Tauri 命令 + 单元测试（含回扣回归/SHA256/URL 白名单等）
 │   │   ├── compatibility.rs      # 配伍禁忌引擎
 │   │   ├── db.rs                 # 数据库管理 + 迁移
 │   │   ├── models.rs             # 数据模型
 │   │   └── updater.rs            # 自动更新（含静默下载）
-│   ├── migrations/               # SQL 迁移（11 个文件）
+│   ├── migrations/               # SQL 迁移（16 个文件）
 │   └── tauri.conf.json           # Tauri 配置
 ├── scripts/sync-version.mjs      # 版本号 SSOT 同步脚本
 ├── distrib/                      # 便携版分发目录（install.bat / uninstall.bat）
@@ -256,7 +257,7 @@ tauri_app/
 
 ## 测试
 
-### 后端测试（76 个）
+### 后端测试（85 个）
 
 ```powershell
 cd src-tauri
@@ -273,7 +274,7 @@ cargo test --lib
 - 数据库迁移与外键
 - 版本比较工具函数
 
-### 前端测试（75 个）
+### 前端测试（84 个）
 
 ```powershell
 npm run test -- --run

@@ -65,6 +65,24 @@ fn round_amount(amount: f64) -> f64 {
     (amount * 100.0).round() / 100.0
 }
 
+/// 归一化业务日期（开方日期）为 `YYYY-MM-DD HH:MM:SS` 的本地时间串
+///
+/// 接受 `YYYY-MM-DD`（补 00:00:00）或 `YYYY-MM-DD HH:MM:SS`，其余格式直接拒绝：
+/// 脏格式会破坏 `created_at` 的字符串排序与按日期筛选（SQLite 按字符串比较）。
+/// 注意：返回的是**本地墙上时间**，与 `prescriptions.created_at` 的存储口径一致。
+fn normalize_local_datetime(raw: &str) -> Result<String, String> {
+    let s = raw.trim();
+    if let Ok(dt) = chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S") {
+        return Ok(dt.format("%Y-%m-%d %H:%M:%S").to_string());
+    }
+    if let Ok(d) = chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d") {
+        return Ok(format!("{} 00:00:00", d.format("%Y-%m-%d")));
+    }
+    Err(format!(
+        "开方日期格式必须为 YYYY-MM-DD 或 YYYY-MM-DD HH:MM:SS：'{raw}'"
+    ))
+}
+
 // ==================== 药材管理 ====================
 
 /// 药材列表（支持按分类、关键字搜索）
@@ -597,7 +615,9 @@ pub fn list_inventory_history(
             pv.push(SqlValue::Text(ht.clone()));
         }
     }
-    // 半开区间过滤（同 list_prescriptions）：保留 created_at 索引，且与 UTC 存储对齐
+    // 半开区间过滤：该表 created_at 是 UTC 审计时间戳（列默认 CURRENT_TIMESTAMP），
+    // 用户传入的是本地日期，需用 'utc' 转成 UTC 边界再比较
+    // （注意：prescriptions.created_at 是本地业务日期，不能套用此逻辑）
     if let Some(sd) = &start_date {
         if !sd.is_empty() {
             sql.push_str(" AND created_at >= datetime(?, 'utc')");
@@ -897,17 +917,21 @@ pub fn list_prescriptions(
         }
     }
     // 日期过滤用半开区间 [start, end+1day) 并直接比较 created_at，
-    // 避免对列包 date() 函数导致 idx_prescriptions_created_at 失效；
-    // 用户传入的是本地日期，先经 'utc' 修饰符转为 UTC 与 created_at（UTC 存储）对齐
+    // 避免对列包 date() 函数导致 idx_prescriptions_created_at 失效。
+    //
+    // 时间口径约定（v1.13.0 修正，见 docs/ARCHITECTURE.md「时间口径」）：
+    // - prescriptions.created_at = 业务日期，存**本地墙上时间**（前端 DatePicker 原样传入）；
+    // - payments.paid_at / inventory_history.created_at / *_updated_at = 审计时间戳，存 UTC；
+    // - 业务日期只做本地日期比较，不再经 'utc'/'localtime' 转换，否则整体偏移时区差（中国 +8h）。
     if let Some(sd) = &start_date {
         if !sd.is_empty() {
-            sql.push_str(" AND created_at >= datetime(?, 'utc')");
+            sql.push_str(" AND created_at >= ?");
             pv.push(SqlValue::Text(sd.clone()));
         }
     }
     if let Some(ed) = &end_date {
         if !ed.is_empty() {
-            sql.push_str(" AND created_at < datetime(?, '+1 day', 'utc')");
+            sql.push_str(" AND created_at < datetime(?, '+1 day')");
             pv.push(SqlValue::Text(ed.clone()));
         }
     }
@@ -962,15 +986,41 @@ pub fn list_prescriptions(
         }
     }
 
+    // 一次性查询收款状态（IN 批量查询）：payment_id 为 None 表示未收款
+    let mut payment_map: std::collections::HashMap<i64, (i64, String)> =
+        std::collections::HashMap::new();
+    if !ids.is_empty() {
+        let pay_sql = format!(
+            "SELECT prescription_id, id, method FROM payments WHERE prescription_id IN ({placeholders})"
+        );
+        let mut pay_stmt = conn.prepare(&pay_sql).map_err(|e| e.to_string())?;
+        let pay_rows = pay_stmt
+            .query_map(params_from_iter(ids.iter()), |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })
+            .map_err(|e| e.to_string())?;
+        for r in pay_rows {
+            let (pid, pay_id, method) = r.map_err(|e| e.to_string())?;
+            payment_map.insert(pid, (pay_id, method));
+        }
+    }
+
     // 组装结果
     let result = prescriptions
         .into_iter()
         .map(|p| {
             let pid = p.id.unwrap_or(0);
             let items = items_map.remove(&pid).unwrap_or_default();
+            let payment = payment_map.get(&pid);
             PrescriptionWithItems {
                 prescription: p,
                 items,
+                payment_id: payment.map(|(id, _)| *id),
+                payment_method: payment.map(|(_, m)| m.clone()),
             }
         })
         .collect();
@@ -1033,43 +1083,31 @@ fn create_prescription_impl(
         .sum::<f64>();
     // 总金额 = 单帖合计 × 帖数（明细 quantity 为单帖用量）
     let total = round_amount(total * dosage_count as f64);
-    // 用户选择的开方日期（为空则用数据库默认 CURRENT_TIMESTAMP）
-    let created_at = p.created_at.as_deref().filter(|s| !s.is_empty());
+    // 开方日期：一律写入**本地墙上时间**（业务日期口径）。
+    // 前端 DatePicker 传入本地时间串；未提供时由后端取当前本地时间补全，
+    // 不再依赖列默认值 CURRENT_TIMESTAMP —— 那是 UTC，会与业务日期口径混存
+    // （v1.13.0 修复：历史版本中空值分支写入 UTC，导致日结/统计整体偏移时区差）。
+    let created_at = match p.created_at.as_deref().filter(|s| !s.is_empty()) {
+        Some(raw) => normalize_local_datetime(raw)?,
+        None => chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+    };
 
-    if created_at.is_some() {
-        tx.execute(
-            "INSERT INTO prescriptions (patient_id, patient_name, patient_age, patient_gender, diagnosis, total_amount, created_by, created_at, dosage_count, usage_method) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
-            params![
-                p.patient_id,
-                &p.patient_name,
-                p.patient_age,
-                &p.patient_gender,
-                &p.diagnosis,
-                total,
-                &p.created_by,
-                created_at,
-                dosage_count,
-                &p.usage_method,
-            ],
-        )
-        .map_err(|e| format!("创建处方失败: {e}"))?;
-    } else {
-        tx.execute(
-            "INSERT INTO prescriptions (patient_id, patient_name, patient_age, patient_gender, diagnosis, total_amount, created_by, dosage_count, usage_method) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-            params![
-                p.patient_id,
-                &p.patient_name,
-                p.patient_age,
-                &p.patient_gender,
-                &p.diagnosis,
-                total,
-                &p.created_by,
-                dosage_count,
-                &p.usage_method,
-            ],
-        )
-        .map_err(|e| format!("创建处方失败: {e}"))?;
-    }
+    tx.execute(
+        "INSERT INTO prescriptions (patient_id, patient_name, patient_age, patient_gender, diagnosis, total_amount, created_by, created_at, dosage_count, usage_method) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+        params![
+            p.patient_id,
+            &p.patient_name,
+            p.patient_age,
+            &p.patient_gender,
+            &p.diagnosis,
+            total,
+            &p.created_by,
+            &created_at,
+            dosage_count,
+            &p.usage_method,
+        ],
+    )
+    .map_err(|e| format!("创建处方失败: {e}"))?;
     let prescription_id = tx.last_insert_rowid();
 
     for item in &input.items {
@@ -1117,7 +1155,8 @@ fn create_prescription_impl(
                     "出库",
                     b.deduct,
                     b.price,
-                    b.deduct * b.price,
+                    // 与处方明细口径一致：金额入库前四舍五入到分，避免浮点尾差（P2 修复）
+                    round_amount(b.deduct * b.price),
                     &p.created_by,
                     "处方出库",
                     b.batch_id,
@@ -1359,6 +1398,11 @@ fn restore_prescription_stock(tx: &Connection, prescription_id: i64) -> Result<(
 #[tauri::command]
 pub fn delete_prescription(id: i64, state: State<'_, DbState>) -> Result<(), String> {
     let conn = state.lock()?;
+    delete_prescription_impl(&conn, id)
+}
+
+/// delete_prescription 的可测核心
+fn delete_prescription_impl(conn: &Connection, id: i64) -> Result<(), String> {
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
 
     // 校验处方存在，避免删除不存在的处方产生误导性审计日志
@@ -1376,6 +1420,18 @@ pub fn delete_prescription(id: i64, state: State<'_, DbState>) -> Result<(), Str
 
     restore_prescription_stock(&tx, id)?;
 
+    // 收款记录处理：删除处方同时作废收款（若有），提示线下退款
+    let paid_amount: Option<f64> = tx
+        .query_row(
+            "SELECT amount FROM payments WHERE prescription_id=?1",
+            params![id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    tx.execute("DELETE FROM payments WHERE prescription_id=?1", params![id])
+        .map_err(|e| e.to_string())?;
+
     // 删除关联表明细、处方明细与处方（关联表 ON DELETE CASCADE 会自动清理 pib，但显式删更安全）
     tx.execute(
         "DELETE FROM prescription_item_batches WHERE prescription_item_id IN (SELECT id FROM prescription_items WHERE prescription_id=?1)",
@@ -1389,7 +1445,17 @@ pub fn delete_prescription(id: i64, state: State<'_, DbState>) -> Result<(), Str
     .map_err(|e| e.to_string())?;
     tx.execute("DELETE FROM prescriptions WHERE id=?1", params![id])
         .map_err(|e| format!("删除处方失败: {e}"))?;
-    log_operation(&tx, "DELETE", "prescription", id, "删除处方（回扣库存）")?;
+    let paid_note = match paid_amount {
+        Some(a) => format!("，已同时作废收款 ¥{a:.2}（如已收现金请线下退款）"),
+        None => String::new(),
+    };
+    log_operation(
+        &tx,
+        "DELETE",
+        "prescription",
+        id,
+        &format!("删除处方（回扣库存）{paid_note}"),
+    )?;
     tx.commit().map_err(|e| e.to_string())?;
     Ok(())
 }
@@ -1758,6 +1824,200 @@ pub fn delete_my_template(id: i64, state: State<'_, DbState>) -> Result<(), Stri
     Ok(())
 }
 
+// ==================== 收款与日结 ====================
+
+/// 收款方式白名单（前端展示映射：现金/微信/支付宝/转账/其他）
+const PAYMENT_METHODS: &[&str] = &["cash", "wechat", "alipay", "transfer", "other"];
+
+/// 记录收款（一个处方一条收款记录；重复调用为修改金额/方式，保留首次 paid_at）
+#[tauri::command]
+pub fn record_payment(
+    prescription_id: i64,
+    amount: f64,
+    method: String,
+    operator: Option<String>,
+    notes: Option<String>,
+    state: State<'_, DbState>,
+) -> Result<i64, String> {
+    let conn = state.lock()?;
+    record_payment_impl(&conn, prescription_id, amount, method, operator, notes)
+}
+
+/// record_payment 的可测核心
+fn record_payment_impl(
+    conn: &Connection,
+    prescription_id: i64,
+    amount: f64,
+    method: String,
+    operator: Option<String>,
+    notes: Option<String>,
+) -> Result<i64, String> {
+    if !PAYMENT_METHODS.contains(&method.as_str()) {
+        return Err(format!("未知收款方式: {method}"));
+    }
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    let (patient, receivable): (String, f64) = tx
+        .query_row(
+            "SELECT patient_name, total_amount FROM prescriptions WHERE id=?1",
+            params![prescription_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("处方 id={prescription_id} 不存在"))?;
+
+    // 实收金额校验（P1 修复）：
+    // - 0 元收款会让「待收」判定（NOT EXISTS payments）误认为已结清，必须在入口拒绝；
+    // - 超过应收金额说明录入有误（抹零只允许向下），宁可报错也不写脏账。
+    // 0.01 容差用于兼容浮点显示与四舍五入。
+    if amount <= 0.0 {
+        return Err("收款金额必须大于 0（0 元收款会被误判为已结清）".to_string());
+    }
+    if amount > receivable + 0.01 {
+        return Err(format!(
+            "收款金额不能超过应收金额 ¥{receivable:.2}（实收 ¥{amount:.2}）"
+        ));
+    }
+
+    // 一个处方一条收款记录：重复录入视为修改金额/方式；
+    // paid_at 保留首次收款时间，避免「修改金额」把收入挪到别的日结日。
+    tx.execute(
+        "INSERT INTO payments (prescription_id, amount, method, operator, notes) VALUES (?1,?2,?3,?4,?5)
+         ON CONFLICT(prescription_id) DO UPDATE SET
+           amount=excluded.amount, method=excluded.method,
+           operator=excluded.operator, notes=excluded.notes",
+        params![prescription_id, amount, &method, operator, notes],
+    )
+    .map_err(|e| format!("记录收款失败: {e}"))?;
+
+    // UPDATE 分支下 last_insert_rowid() 返回的是旧 rowid（可能是别处插入的值），
+    // 必须按 prescription_id 回查真实主键（016 迁移已保证 UNIQUE）
+    let id: i64 = tx
+        .query_row(
+            "SELECT id FROM payments WHERE prescription_id=?1",
+            params![prescription_id],
+            |r| r.get(0),
+        )
+        .map_err(|e| format!("读取收款记录失败: {e}"))?;
+    let op = operator.as_deref().unwrap_or("");
+    log_operation(
+        &tx,
+        "CREATE",
+        "payment",
+        id,
+        &format!(
+            "收款: 患者 {patient} 处方#{prescription_id}（应收 ¥{receivable:.2}）实收 ¥{amount:.2} [{method}]{}",
+            if op.is_empty() { String::new() } else { format!(" 操作人 {op}") }
+        ),
+    )?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(id)
+}
+
+/// 收款日结：指定日期（本地日期 YYYY-MM-DD）的收款汇总与明细
+#[tauri::command]
+pub fn get_daily_settlement(
+    date: String,
+    state: State<'_, DbState>,
+) -> Result<DailySettlement, String> {
+    let conn = state.lock()?;
+    get_daily_settlement_impl(&conn, date)
+}
+
+/// get_daily_settlement 的可测核心
+fn get_daily_settlement_impl(conn: &Connection, date: String) -> Result<DailySettlement, String> {
+    validate_ymd(&date, "日期")?;
+    let end = format!("{date} 23:59:59");
+
+    // 已收明细：paid_at 是 **UTC 审计时间戳**，而用户传入的是本地日期，
+    // 因此用 datetime(?, 'utc') 把本地日期换算成 UTC 边界，再做半开区间比较
+    let mut items: Vec<SettlementItem> = Vec::new();
+    {
+        let mut stmt = conn
+            .prepare(
+                "SELECT pay.id, pay.prescription_id, p.patient_name, pay.amount, pay.method, pay.paid_at, pay.operator
+                 FROM payments pay JOIN prescriptions p ON p.id = pay.prescription_id
+                 WHERE pay.paid_at >= datetime(?1, 'utc') AND pay.paid_at <= datetime(?2, 'utc')
+                 ORDER BY pay.id DESC",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![&date, &end], |row| {
+                Ok(SettlementItem {
+                    payment_id: row.get(0)?,
+                    prescription_id: row.get(1)?,
+                    patient_name: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                    amount: row.get::<_, Option<f64>>(3)?.unwrap_or(0.0),
+                    method: row.get::<_, Option<String>>(4)?.unwrap_or_default(),
+                    paid_at: row.get(5)?,
+                    operator: row.get::<_, Option<String>>(6)?.unwrap_or_default(),
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        for r in rows {
+            items.push(r.map_err(|e| e.to_string())?);
+        }
+    }
+
+    // 按方式小计（基于已查明细汇总，避免二次查询）
+    let received_total = round_amount(items.iter().map(|i| i.amount).sum());
+    let received_count = items.len() as i64;
+    let mut by_method: Vec<PaymentMethodSummary> = Vec::new();
+    for i in &items {
+        if let Some(m) = by_method.iter_mut().find(|m| m.method == i.method) {
+            m.count += 1;
+            m.total_amount = round_amount(m.total_amount + i.amount);
+        } else {
+            by_method.push(PaymentMethodSummary {
+                method: i.method.clone(),
+                count: 1,
+                total_amount: round_amount(i.amount),
+            });
+        }
+    }
+    by_method.sort_by(|a, b| {
+        b.total_amount
+            .partial_cmp(&a.total_amount)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    // 当日开方未收款（挂账/待收）：created_at 为本地业务日期，直接按本地日期比较；
+    // 判定条件是「没有收款记录」，因此 0 元收款会被视为已结清（见 P1 遗留问题清单）
+    let (pending_count, pending_total): (i64, f64) = conn
+        .query_row(
+            "SELECT COUNT(*), COALESCE(SUM(total_amount),0)
+             FROM prescriptions p
+             WHERE date(p.created_at) = date(?1)
+               AND NOT EXISTS (SELECT 1 FROM payments pay WHERE pay.prescription_id = p.id)",
+            params![&date],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(|e| format!("查询待收汇总失败: {e}"))?;
+
+    Ok(DailySettlement {
+        date,
+        received_count,
+        received_total,
+        pending_count,
+        pending_total: round_amount(pending_total),
+        by_method,
+        items,
+    })
+}
+
+/// 是否全新安装（无患者且无处方）：用于首次使用向导
+#[tauri::command]
+pub fn is_fresh_install(state: State<'_, DbState>) -> Result<bool, String> {
+    let conn = state.lock()?;
+    let patients: i64 = conn
+        .query_row("SELECT COUNT(*) FROM patients", [], |r| r.get(0))
+        .map_err(|e| e.to_string())?;
+    let prescriptions: i64 = conn
+        .query_row("SELECT COUNT(*) FROM prescriptions", [], |r| r.get(0))
+        .map_err(|e| e.to_string())?;
+    Ok(patients == 0 && prescriptions == 0)
+}
+
 // ==================== 看板与统计 ====================
 
 /// 首页看板数据
@@ -1839,14 +2099,14 @@ pub fn get_dashboard_data(state: State<'_, DbState>) -> Result<DashboardData, St
         out
     };
 
-    // 今日开方数与销售收入。created_at 以 UTC 存储（CURRENT_TIMESTAMP 默认值），
-    // 必须转到本地日期再比较，否则本地 00:00-08:00 开的处方向前错一天
+    // 今日开方数与销售收入。created_at 是**本地业务日期**（见 create_prescription），
+    // 直接与本地「今天」的日期比较即可；不能再套 'localtime'（本地时间再转本地会二次偏移）
     let (today_prescription_count, today_revenue): (i64, f64) = {
         let mut stmt = conn
             .prepare(
                 "SELECT COUNT(*), COALESCE(SUM(total_amount), 0)
              FROM prescriptions
-             WHERE date(created_at, 'localtime') = date('now', 'localtime')",
+             WHERE date(created_at) = date('now', 'localtime')",
             )
             .map_err(|e| e.to_string())?;
         stmt.query_row((), |row| Ok((row.get::<_, i64>(0)?, row.get::<_, f64>(1)?)))
@@ -1856,9 +2116,9 @@ pub fn get_dashboard_data(state: State<'_, DbState>) -> Result<DashboardData, St
     // 近 7 天每日营收与处方数趋势（供前端趋势图使用；分组日期同为本地口径）
     let daily_trend: Vec<DashboardDailyTrend> = {
         let mut stmt = conn.prepare(
-            "SELECT date(created_at, 'localtime') as d, COALESCE(SUM(total_amount),0), COUNT(*)
+            "SELECT date(created_at) as d, COALESCE(SUM(total_amount),0), COUNT(*)
              FROM prescriptions
-             WHERE date(created_at, 'localtime') BETWEEN date('now', 'localtime', '-6 days') AND date('now', 'localtime')
+             WHERE date(created_at) BETWEEN date('now', 'localtime', '-6 days') AND date('now', 'localtime')
              GROUP BY d ORDER BY d ASC",
         )
         .map_err(|e| e.to_string())?;
@@ -1902,8 +2162,8 @@ pub fn get_statistics(
 
     let (prescription_count, total_amount): (i64, f64) = conn
         .query_row(
-            // created_at 为 UTC 存储，按本地日期过滤（前端传入本地日期区间）
-            "SELECT COUNT(*), COALESCE(SUM(total_amount),0) FROM prescriptions WHERE date(created_at, 'localtime') BETWEEN date(?1) AND date(?2)",
+            // created_at 为本地业务日期，前端传入的也是本地日期区间，直接按日期比较
+            "SELECT COUNT(*), COALESCE(SUM(total_amount),0) FROM prescriptions WHERE date(created_at) BETWEEN date(?1) AND date(?2)",
             params![&start_date, &end_date],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -1913,7 +2173,7 @@ pub fn get_statistics(
         .query_row(
             "SELECT COUNT(DISTINCT pi.medicine_id)
              FROM prescription_items pi JOIN prescriptions p ON pi.prescription_id=p.id
-             WHERE date(p.created_at, 'localtime') BETWEEN date(?1) AND date(?2)",
+             WHERE date(p.created_at) BETWEEN date(?1) AND date(?2)",
             params![&start_date, &end_date],
             |row| row.get(0),
         )
@@ -1936,7 +2196,7 @@ pub fn get_statistics(
             .prepare(
                 "SELECT pi.medicine_name, SUM(pi.quantity) AS q, SUM(pi.amount) AS amt
              FROM prescription_items pi JOIN prescriptions p ON pi.prescription_id=p.id
-             WHERE date(p.created_at, 'localtime') BETWEEN date(?1) AND date(?2)
+             WHERE date(p.created_at) BETWEEN date(?1) AND date(?2)
              GROUP BY pi.medicine_name ORDER BY amt DESC LIMIT 10",
             )
             .map_err(|e| e.to_string())?;
@@ -1957,13 +2217,14 @@ pub fn get_statistics(
     };
 
     let daily_trend: Vec<DailyTrend> = {
-        let mut stmt = conn.prepare(
-            "SELECT date(created_at, 'localtime') AS d, COUNT(*) AS c, COALESCE(SUM(total_amount),0) AS a
+        let mut stmt = conn
+            .prepare(
+                "SELECT date(created_at) AS d, COUNT(*) AS c, COALESCE(SUM(total_amount),0) AS a
              FROM prescriptions
-             WHERE date(created_at, 'localtime') BETWEEN date(?1) AND date(?2)
+             WHERE date(created_at) BETWEEN date(?1) AND date(?2)
              GROUP BY d ORDER BY d ASC",
-        )
-        .map_err(|e| e.to_string())?;
+            )
+            .map_err(|e| e.to_string())?;
         let rows = stmt
             .query_map(params![&start_date, &end_date], |row| {
                 Ok(DailyTrend {
@@ -2001,7 +2262,7 @@ pub fn get_doctor_stats(
                     COUNT(*) AS cnt,
                     COALESCE(SUM(total_amount),0) AS amt
              FROM prescriptions
-             WHERE date(created_at, 'localtime') BETWEEN date(?1) AND date(?2)
+             WHERE date(created_at) BETWEEN date(?1) AND date(?2)
              GROUP BY doctor ORDER BY cnt DESC LIMIT 20",
         )
         .map_err(|e| e.to_string())?;
@@ -2447,7 +2708,9 @@ pub fn list_operation_logs(
             pv.push(SqlValue::Text(tt.clone()));
         }
     }
-    // 半开区间过滤（同 list_prescriptions）：保留 created_at 索引，且与 UTC 存储对齐
+    // 半开区间过滤：该表 created_at 是 UTC 审计时间戳（列默认 CURRENT_TIMESTAMP），
+    // 用户传入的是本地日期，需用 'utc' 转成 UTC 边界再比较
+    // （注意：prescriptions.created_at 是本地业务日期，不能套用此逻辑）
     if let Some(sd) = &start_date {
         if !sd.is_empty() {
             sql.push_str(" AND created_at >= datetime(?, 'utc')");
@@ -2819,11 +3082,14 @@ pub fn list_backups(app_handle: tauri::AppHandle) -> Result<Vec<BackupEntry>, St
 
 /// 基于备份还原数据库
 ///
-/// 还原流程：
+/// 还原流程（顺序不可调换）：
 /// 1. 验证备份路径合法性（必须在 backups 目录下）
-/// 2. 用备份覆盖 medicine_system.db
-/// 3. 验证 SHA256
-/// 4. 重新初始化数据库连接
+/// 2. checkpoint 落盘 → **还原前自动备份当前库**（失败则中止，保证有退路）
+/// 3. 复制备份到临时文件并校验 SHA256（失败则不动当前库）
+/// 4. 持锁完成「关闭旧连接 → 清理 -wal/-shm → 原子替换 → 重开连接」
+///    （v1.13.0 修复：旧实现先 rename 后 reopen，Windows 下旧连接仍持有 db 文件句柄，
+///     rename 必然报 os error 5（拒绝访问），还原功能实际完全不可用）
+/// 5. 补跑迁移，把旧备份的 schema 升到当前版本
 #[tauri::command]
 pub fn restore_backup(
     backup_path: String,
@@ -2853,11 +3119,17 @@ pub fn restore_backup(
         return Err("无效的备份路径".to_string());
     }
 
-    // 先做 checkpoint 让 WAL 数据落盘
+    // 还原前自动备份当前库：还原是破坏性操作，必须留一份可回退的副本。
+    // 备份失败则中止还原（宁可不还原，也不能没有退路）。
+    // create_backup_file 内部会先 checkpoint(FULL)，因此不再单独 checkpoint。
     {
+        let stem = format!(
+            "medicine_system_pre_restore_{}",
+            chrono::Local::now().format("%Y%m%d_%H%M%S")
+        );
         let conn = state.lock()?;
-        conn.execute_batch("PRAGMA wal_checkpoint(FULL);")
-            .map_err(|e| format!("数据库 checkpoint 失败: {e}"))?;
+        crate::backup::create_backup_file(&conn, &app_data_dir, &stem)
+            .map_err(|e| format!("还原前自动备份失败，已中止还原: {e}"))?;
     }
 
     // 先复制到临时文件，再原子替换，避免还原失败导致数据丢失
@@ -2884,20 +3156,19 @@ pub fn restore_backup(
         }
     }
 
-    // 用临时文件覆盖原数据库
-    std::fs::rename(&tmp_path, &db_path).map_err(|e| format!("替换数据库文件失败: {e}"))?;
-
-    // 清理旧库残留的 -wal/-shm：checkpoint 后到 rename 之间仍可能有旧 WAL 残留，
-    // 新连接打开新 .db 时若误回放旧 WAL 帧会导致数据损坏。此刻旧连接已不再写入。
-    let _ = std::fs::remove_file(db_path.with_extension("db-wal"));
-    let _ = std::fs::remove_file(db_path.with_extension("db-shm"));
-
-    // 重新初始化数据库连接（关键修复：替换文件后必须重新打开连接）
-    state.reopen(&db_path)?;
+    // 关键顺序：必须先关闭旧连接，再覆盖数据库文件。
+    // Windows 下 SQLite 持有 db 文件句柄，旧连接未关闭时 rename 覆盖会失败（os error 5）。
+    // replace_with_file 持锁完成 关闭→清理 WAL→替换→重开，避免替换间隙其它命令拿到断开的连接。
+    if let Err(e) = state.replace_with_file(&tmp_path, &db_path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!("还原失败（当前数据未受影响）: {e}"));
+    }
 
     // 恢复的备份 schema 可能落后于当前代码（如 008/009 迁移前的备份），
     // 必须立即补跑迁移（幂等），否则后续 SQL 会因缺表/缺列全部失败
-    state.run_migrations()?;
+    state.run_migrations().map_err(|e| {
+        format!("还原成功但升级数据库结构失败，请用 backups 目录中的 pre_restore 备份回退: {e}")
+    })?;
 
     let conn = state.lock()?;
     log_operation(
@@ -3350,6 +3621,91 @@ mod tests {
         // 模拟 create_prescription 的错误返回 + 事务自动回滚
         drop(tx); // Drop 时不 commit 即回滚
         assert_eq!(get_quantity(&conn, mid), 10.0, "回滚后库存应不变");
+    }
+
+    #[test]
+    fn test_payment_settlement_and_delete_cascade() {
+        // 收款 → 日结汇总 → 删除处方级联作废收款
+        let db = setup_db();
+        let mid;
+        {
+            let conn = db.lock().unwrap();
+            mid = insert_test_medicine(&conn, "收款测试药材");
+            conn.execute(
+                "INSERT INTO inventory (medicine_id, quantity, unit, price, min_stock) VALUES (?1, 100, 'g', 10, 5)",
+                params![mid],
+            )
+            .unwrap();
+        }
+        let pid;
+        {
+            let conn = db.lock().unwrap();
+            let input = CreatePrescriptionInput {
+                prescription: Prescription {
+                    id: None,
+                    patient_id: None,
+                    patient_name: "收款测试患者".to_string(),
+                    patient_age: None,
+                    patient_gender: "男".to_string(),
+                    diagnosis: "测试".to_string(),
+                    dosage_count: 1,
+                    usage_method: String::new(),
+                    total_amount: 0.0,
+                    created_by: "测试医生".to_string(),
+                    created_at: None,
+                },
+                items: vec![PrescriptionItem {
+                    id: None,
+                    prescription_id: None,
+                    medicine_id: mid,
+                    medicine_name: "收款测试药材".to_string(),
+                    quantity: 5.0,
+                    unit: "g".to_string(),
+                    price: 10.0,
+                    amount: 50.0,
+                    batch_id: None,
+                }],
+            };
+            pid = create_prescription_impl(&conn, input).unwrap();
+        }
+
+        {
+            let conn = db.lock().unwrap();
+            // 实收 48（应收 50，抹零），现金
+            record_payment_impl(
+                &conn,
+                pid,
+                48.0,
+                "cash".to_string(),
+                Some("王药师".to_string()),
+                Some("抹零".to_string()),
+            )
+            .unwrap();
+            // 非法方式应被拒绝
+            assert!(
+                record_payment_impl(&conn, pid, 48.0, "bitcoin".to_string(), None, None).is_err()
+            );
+
+            let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+            let settlement = get_daily_settlement_impl(&conn, today).unwrap();
+            assert_eq!(settlement.received_count, 1);
+            assert_eq!(settlement.received_total, 48.0);
+            assert_eq!(settlement.pending_count, 0);
+            assert_eq!(settlement.items.len(), 1);
+            assert_eq!(settlement.items[0].prescription_id, pid);
+            assert_eq!(settlement.by_method.len(), 1);
+            assert_eq!(settlement.by_method[0].method, "cash");
+            assert_eq!(settlement.by_method[0].total_amount, 48.0);
+        }
+
+        {
+            let conn = db.lock().unwrap();
+            delete_prescription_impl(&conn, pid).unwrap();
+            let cnt: i64 = conn
+                .query_row("SELECT COUNT(*) FROM payments", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(cnt, 0, "删除处方应级联作废收款记录");
+        }
     }
 
     #[test]
@@ -4404,5 +4760,180 @@ mod tests {
             )
             .unwrap();
         assert_eq!(is_low2, 0, "合计 500 > 100 不应判为低库存");
+    }
+
+    // ==================== v1.13.0 时间口径回归测试 ====================
+
+    #[test]
+    fn test_normalize_local_datetime() {
+        // 日期串补全为本地时间；非法格式必须在入口拒绝，否则会破坏字符串排序与日期筛选
+        assert_eq!(
+            normalize_local_datetime("2026-10-27").unwrap(),
+            "2026-10-27 00:00:00"
+        );
+        assert_eq!(
+            normalize_local_datetime(" 2026-10-27 20:05:09 ").unwrap(),
+            "2026-10-27 20:05:09"
+        );
+        assert!(normalize_local_datetime("2026/10/27").is_err());
+        assert!(normalize_local_datetime("2026-13-01").is_err());
+        assert!(normalize_local_datetime("").is_err());
+    }
+
+    /// 回归测试：处方 created_at 存本地墙上时间，统计/日结不得再叠加时区换算。
+    ///
+    /// 历史 bug：写入本地时间、查询时又用 `date(created_at, 'localtime')` 转一次，
+    /// 中国时区（+8h）下本地 16:00 之后开的处方会被算到次日，日结/营业额/日期筛选全错。
+    /// 本测试固定 20:00 的本地时间串：若再次引入 'localtime'/'utc' 换算会立即失败。
+    #[test]
+    fn test_business_date_is_local_wall_clock() {
+        let db = setup_db();
+        let mid;
+        {
+            let conn = db.lock().unwrap();
+            mid = insert_test_medicine(&conn, "时区测试药材");
+            conn.execute(
+                "INSERT INTO inventory (medicine_id, quantity, unit, price, min_stock) VALUES (?1, 100, 'g', 10, 5)",
+                params![mid],
+            )
+            .unwrap();
+        }
+        let pid;
+        {
+            let conn = db.lock().unwrap();
+            let input = CreatePrescriptionInput {
+                prescription: Prescription {
+                    id: None,
+                    patient_id: None,
+                    patient_name: "时区测试患者".to_string(),
+                    patient_age: None,
+                    patient_gender: "女".to_string(),
+                    diagnosis: "测试".to_string(),
+                    dosage_count: 1,
+                    usage_method: String::new(),
+                    total_amount: 0.0,
+                    created_by: "测试医生".to_string(),
+                    created_at: Some("2026-10-27 20:00:00".to_string()),
+                },
+                items: vec![PrescriptionItem {
+                    id: None,
+                    prescription_id: None,
+                    medicine_id: mid,
+                    medicine_name: "时区测试药材".to_string(),
+                    quantity: 5.0,
+                    unit: "g".to_string(),
+                    price: 10.0,
+                    amount: 50.0,
+                    batch_id: None,
+                }],
+            };
+            pid = create_prescription_impl(&conn, input).unwrap();
+        }
+
+        let conn = db.lock().unwrap();
+        // 1) 存储原样保留，不做任何时区换算
+        let (stored, stored_date): (String, String) = conn
+            .query_row(
+                "SELECT created_at, date(created_at) FROM prescriptions WHERE id=?1",
+                params![pid],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(stored, "2026-10-27 20:00:00");
+        assert_eq!(
+            stored_date, "2026-10-27",
+            "业务日期必须是本地日历日，不能被时区换算推后一天"
+        );
+
+        // 2) 当日日结应把该处方算作「待收」
+        let settlement = get_daily_settlement_impl(&conn, "2026-10-27".to_string()).unwrap();
+        assert_eq!(settlement.pending_count, 1, "当日待收处方数应为 1");
+        assert_eq!(settlement.pending_total, 50.0);
+
+        // 3) 次日不应再出现（旧实现会把它算到 10-28）
+        let next_day = get_daily_settlement_impl(&conn, "2026-10-28".to_string()).unwrap();
+        assert_eq!(next_day.pending_count, 0, "次日不应包含前一晚的处方");
+    }
+
+    /// 回归测试（P1）：收款金额校验与 paid_at 语义。
+    ///
+    /// - 0 元收款必须拒绝：否则「待收」判定（NOT EXISTS payments）会把处方误判为已结清；
+    /// - 超过应收金额必须拒绝：抹零只允许向下；
+    /// - 重复收款视为修改金额，paid_at 保留首次收款时间（否则修改金额会把收入挪到别的日结日）。
+    #[test]
+    fn test_record_payment_validation_and_paid_at_preserved() {
+        let db = setup_db();
+        let mid;
+        {
+            let conn = db.lock().unwrap();
+            mid = insert_test_medicine(&conn, "收款校验药材");
+            conn.execute(
+                "INSERT INTO inventory (medicine_id, quantity, unit, price, min_stock) VALUES (?1, 100, 'g', 10, 5)",
+                params![mid],
+            )
+            .unwrap();
+        }
+        let pid;
+        {
+            let conn = db.lock().unwrap();
+            let input = CreatePrescriptionInput {
+                prescription: Prescription {
+                    id: None,
+                    patient_id: None,
+                    patient_name: "收款校验患者".to_string(),
+                    patient_age: None,
+                    patient_gender: "男".to_string(),
+                    diagnosis: "测试".to_string(),
+                    dosage_count: 1,
+                    usage_method: String::new(),
+                    total_amount: 0.0,
+                    created_by: "测试医生".to_string(),
+                    created_at: Some("2026-10-27 09:00:00".to_string()),
+                },
+                items: vec![PrescriptionItem {
+                    id: None,
+                    prescription_id: None,
+                    medicine_id: mid,
+                    medicine_name: "收款校验药材".to_string(),
+                    quantity: 5.0,
+                    unit: "g".to_string(),
+                    price: 10.0,
+                    amount: 50.0,
+                    batch_id: None,
+                }],
+            };
+            pid = create_prescription_impl(&conn, input).unwrap();
+        }
+
+        let conn = db.lock().unwrap();
+        // 应收 50：0 元 / 超额必须拒绝，应收或抹零允许
+        assert!(
+            record_payment_impl(&conn, pid, 0.0, "cash".to_string(), None, None).is_err(),
+            "0 元收款必须被拒绝"
+        );
+        assert!(
+            record_payment_impl(&conn, pid, 50.02, "cash".to_string(), None, None).is_err(),
+            "超过应收金额必须被拒绝"
+        );
+        assert!(record_payment_impl(&conn, pid, 50.0, "cash".to_string(), None, None).is_ok());
+
+        // 人为改旧的 paid_at，再修改金额：paid_at 应保持不变
+        conn.execute(
+            "UPDATE payments SET paid_at='2026-01-01 00:00:00' WHERE prescription_id=?1",
+            params![pid],
+        )
+        .unwrap();
+        let id2 = record_payment_impl(&conn, pid, 45.0, "wechat".to_string(), None, None).unwrap();
+        let (paid_at, amount, method, count): (String, f64, String, i64) = conn
+            .query_row(
+                "SELECT paid_at, amount, method, (SELECT COUNT(*) FROM payments WHERE prescription_id=?1) FROM payments WHERE id=?2",
+                params![pid, id2],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(paid_at, "2026-01-01 00:00:00", "修改收款不应刷新 paid_at");
+        assert_eq!(amount, 45.0);
+        assert_eq!(method, "wechat");
+        assert_eq!(count, 1, "一个处方只应有一条收款记录");
     }
 }

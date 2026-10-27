@@ -12,6 +12,7 @@ import type {
   DashboardData,
   DoctorStat,
   DownloadProgress,
+  DailySettlement,
   ExpiringBatch,
   Inventory,
   InventoryHistory,
@@ -343,6 +344,35 @@ export async function detectLegacyInstall(): Promise<LegacyInstall | null> {
 /** 打开 Windows「安装的应用」面板，引导用户卸载旧版本残留 */
 export async function openUninstallPanel(): Promise<void> {
   return invoke<void>('open_uninstall_panel');
+}
+
+// ==================== 收款与日结 ====================
+
+/** 记录收款（一个处方一条收款记录；重复调用为修改金额/方式） */
+export async function recordPayment(
+  prescriptionId: number,
+  amount: number,
+  method: string,
+  operator?: string,
+  notes?: string,
+): Promise<number> {
+  return invoke<number>('record_payment', {
+    prescriptionId,
+    amount,
+    method,
+    operator,
+    notes,
+  });
+}
+
+/** 收款日结：指定日期（本地日期 YYYY-MM-DD）的收款汇总与明细 */
+export async function getDailySettlement(date: string): Promise<DailySettlement> {
+  return invoke<DailySettlement>('get_daily_settlement', { date });
+}
+
+/** 是否全新安装（无患者且无处方）：用于首次使用向导 */
+export async function isFreshInstall(): Promise<boolean> {
+  return invoke<boolean>('is_fresh_install');
 }
 
 // ==================== 数据备份与恢复 ====================
