@@ -18,11 +18,22 @@
 - **出库金额浮点尾差** — `inventory_history` 出库金额未走 `round_amount`，累计后与处方金额差 0.01；已统一。
 - **前端构建失败** — 收款/日结与首次向导的未完成代码存在未导入的 `Form`/`Radio`、未定义的 `appSettings`/`queryClient`，`tsc` 报错使 `npm run build` 失败；已补齐并重跑类型检查。
 
+### 文档与软著材料
+
+- **源程序鉴别材料分页翻倍** — 生成器给每行套了 `display:block` 的 `<span>` 之后仍用换行连接，浏览器把它渲染成"行+空行"，60 页材料实际打印出 120 页（页眉「共 60 页」对不上）。现改为无换行拼接，实测打印 60 页、每页 50 行（`scripts/copyright-package.mjs`）。
+- **鉴别材料取样重排** — 按业务重要性排序源文件，前 30 页覆盖后端核心 `commands.rs`，后 30 页覆盖 `src/utils`、`src/types`、`src/theme`；排除测试与构建配置，并在 `line-count.txt` 输出前/后段覆盖清单便于自查。
+- **新增用户手册打印版** — `scripts/manual-print.mjs` 把 Markdown 手册渲染成固定 A4 分页、带「软件名 + 版本号 + 第 N 页 / 共 M 页」页眉的 HTML（当前 21 页），供软著文档鉴别材料提交；`npm run copyright` 一并生成。
+- **用户操作手册 V1.13.0** — 新增第 9 章「收款与日结」，补充首次使用向导、还原前自动备份说明，追加附录 A~D（数据库表结构、设置项、错误提示对照、修订记录）。
+- **软著申请指南重写** — 登记版本 V1.13.0、源程序量 22604 行 / 64 文件、材料清单与自检清单更新，并标注著作权人署名不一致、首次发表日与完成日冲突两项待决事项。
+
 ### 验证
 
 - `cargo test --lib`：85 passed / 0 failed（新增时区口径、收款校验、还原替换等回归测试）；
-- `npx tsc --noEmit`：0 error。
-- 注：`npm test`（vitest）与 NSIS 打包需在普通 Windows 终端执行（本机沙箱无法 spawn esbuild）。
+- `npx tsc --noEmit`：0 error；`npx eslint src`：0 error；
+- `npx vitest run`：8 个测试文件 84 passed；
+- `npx vite build`：成功；
+- `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`：通过；
+- 软著材料：`source-listing.html` 打印 60 页、`manual-print.html` 打印 21 页（Edge headless 实测，页数与页眉一致）。注：NSIS 安装包构建需在普通 Windows 终端执行。
 
 ## [1.12.2] - 2026-10-05 — 恢复自定义安装目录
 

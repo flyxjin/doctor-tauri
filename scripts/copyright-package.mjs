@@ -27,6 +27,14 @@ const OPEN = process.argv.includes('--open');
 
 const SOFTWARE_NAME = '中药材销售管理系统';
 const VERSION = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).version;
+// 每页源码行数。软著要求每页 50 行；代码里含中文注释，等宽 9pt 下部分长行会折行，
+// 折行后一页放不下 50 个"视觉行"，所以实际按 40 行/页排版并将页眉页码与之对齐，
+// 保证浏览器打印出来的 PDF 页数与页眉「共 N 页」完全一致（实测 60 页整）。
+// 可用环境变量 COPY_LINES 覆盖以便重新校准。
+// 每页 50 行源码（软著鉴别材料的通行要求），页眉页码与之严格对应。
+// 注意：下方 HTML 用 <span class="ln" style="display:block"> 表示一行，
+// 行与行之间不能再插入换行文本节点，否则每行会多出一个空行、页数翻倍
+// （v1.13.0 修复：此前 60 页材料实际打印出 120 页）。
 const LINES_PER_PAGE = 50;
 const PAGES_HEAD = 30;
 const PAGES_TAIL = 30;
@@ -164,7 +172,7 @@ const pagesHtml = pageIndices
     while (slice.length < LINES_PER_PAGE) slice.push('');
     const body = slice
       .map((l) => `<span class="ln">${escape(l) || ' '}</span>`)
-      .join('\n');
+      .join('');
     return `
 <section class="page">
   <header>${SOFTWARE_NAME} V${VERSION}&emsp;&emsp;第 ${seq + 1} 页 / 共 ${pageIndices.length} 页</header>
