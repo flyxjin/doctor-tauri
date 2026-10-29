@@ -4,6 +4,10 @@
 // - 每日首次启动时，若当天尚无任何备份（手动或自动），静默创建一份
 //   `medicine_system_auto_YYYYMMDD_HHMMSS.db`；
 // - 仅自动备份参与保留策略（默认保留最近 14 份），手动备份永不清理。
+//
+// 备份加密（v1.14.0）：按应用设置 backup_encrypted（默认开启）对备份文件做
+// Windows DPAPI 加密；清单中 checksum 仍为**明文**内容的 SHA256，还原时先
+// 解密再校验。加密失败时中止备份（宁可不备份，也不能静默留下明文副本）。
 
 use crate::commands::compute_file_sha256;
 use crate::models::BackupInfo;
@@ -13,14 +17,16 @@ use std::path::Path;
 /// 自动备份保留份数（超出后删除最旧的自动备份）
 pub const AUTO_BACKUP_KEEP: usize = 14;
 
-/// 创建数据库备份文件：checkpoint 落盘 → 复制 → SHA256 → 写清单
+/// 创建数据库备份文件：checkpoint 落盘 → 复制 → SHA256 → （加密）→ 写清单
 ///
 /// `filename_stem` 为不含扩展名的文件名（如 `medicine_system_20260927_120000`
 /// 或 `medicine_system_auto_20260927_120000`），生成 `<stem>.db` 与 `<stem>.json`。
+/// `encrypt=true` 时备份文件为 DPAPI 密文，清单追加 `"encrypted": true`。
 pub fn create_backup_file(
     conn: &Connection,
     app_data_dir: &Path,
     filename_stem: &str,
+    encrypt: bool,
 ) -> Result<BackupInfo, String> {
     let db_path = app_data_dir.join("medicine_system.db");
     if !db_path.exists() {
@@ -40,10 +46,25 @@ pub fn create_backup_file(
         .map_err(|e| format!("数据库 checkpoint 失败: {e}"))?;
     std::fs::copy(&db_path, &backup_path).map_err(|e| format!("复制数据库失败: {e}"))?;
 
+    // checksum 口径：加密前的明文内容 SHA256（还原时解密后按此校验）
+    let checksum = compute_file_sha256(&backup_path)?;
+
+    // DPAPI 加密：以密文覆盖备份文件；失败则删除半成品并中止
+    if encrypt {
+        let plain = std::fs::read(&backup_path).map_err(|e| format!("读取备份文件失败: {e}"))?;
+        let encrypted = crate::security::dpapi_protect(&plain).map_err(|e| {
+            let _ = std::fs::remove_file(&backup_path);
+            format!("备份加密失败（已中止，未生成明文备份）: {e}")
+        })?;
+        std::fs::write(&backup_path, &encrypted).map_err(|e| {
+            let _ = std::fs::remove_file(&backup_path);
+            format!("写入加密备份失败: {e}")
+        })?;
+    }
+
     let file_size = std::fs::metadata(&backup_path)
         .map(|m| m.len())
         .unwrap_or(0);
-    let checksum = compute_file_sha256(&backup_path)?;
 
     let manifest = serde_json::json!({
         "backup_path": backup_path.to_string_lossy(),
@@ -52,6 +73,7 @@ pub fn create_backup_file(
         "created_at": created_at,
         "timestamp": timestamp,
         "filename": backup_filename,
+        "encrypted": encrypt,
     });
     let manifest_path = backup_dir.join(format!("{filename_stem}.json"));
     std::fs::write(
@@ -65,6 +87,7 @@ pub fn create_backup_file(
         file_size,
         checksum,
         created_at,
+        encrypted: encrypt,
     })
 }
 
@@ -82,7 +105,7 @@ pub fn has_backup_today(backup_dir: &Path, today: &str) -> bool {
     })
 }
 
-/// 启动时自动备份入口：当天尚无备份则静默创建一份并按保留策略清理旧自动备份。
+/// 启动时自动备份入口：当天尚无备份则静默创建一份（按应用设置加密）并按保留策略清理旧自动备份。
 /// 任何失败仅输出 stderr，绝不阻塞应用启动。
 pub fn auto_backup_if_needed(app_data_dir: &Path, conn: &Connection) {
     let result = (|| -> Result<(), String> {
@@ -95,10 +118,16 @@ pub fn auto_backup_if_needed(app_data_dir: &Path, conn: &Connection) {
             "medicine_system_auto_{}",
             chrono::Local::now().format("%Y%m%d_%H%M%S")
         );
-        let info = create_backup_file(conn, app_data_dir, &stem)?;
+        let encrypt = crate::security::backup_encryption_enabled(conn)?;
+        let info = create_backup_file(conn, app_data_dir, &stem, encrypt)?;
         let removed = prune_auto_backups(&backup_dir, AUTO_BACKUP_KEEP)?;
+        let flag = if info.encrypted {
+            "已加密"
+        } else {
+            "未加密"
+        };
         println!(
-            "[backup] 已自动创建每日备份 {}（清理过期自动备份 {removed} 份）",
+            "[backup] 已自动创建每日备份（{flag}）{}（清理过期自动备份 {removed} 份）",
             info.backup_path
         );
         Ok(())
@@ -167,11 +196,12 @@ mod tests {
         conn.execute_batch("CREATE TABLE t(v TEXT); INSERT INTO t VALUES('药');")
             .unwrap();
 
-        let info =
-            create_backup_file(&conn, &dir, "medicine_system_20260927_120000").expect("备份应成功");
+        let info = create_backup_file(&conn, &dir, "medicine_system_20260927_120000", false)
+            .expect("备份应成功");
         let backup_path = std::path::PathBuf::from(&info.backup_path);
         assert!(backup_path.exists(), "备份文件应存在");
         assert!(backup_path.with_extension("json").exists(), "清单应存在");
+        assert!(!info.encrypted, "未开加密时清单不应标记加密");
         assert_eq!(
             info.checksum,
             compute_file_sha256(&backup_path).expect("重新计算校验和应成功"),
@@ -188,6 +218,54 @@ mod tests {
         } // copied 在此 drop，释放文件句柄后再清理临时目录
 
         drop(conn); // 释放主库句柄（Windows 下先关句柄再删目录）
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 加密备份：文件为 DPAPI 密文（明文库可独立打开、密文不能）、
+    /// 清单标记 encrypted=true 且 checksum 为解密后明文的 SHA256
+    #[cfg(windows)]
+    #[test]
+    fn test_create_backup_file_encrypted() {
+        let dir = temp_dir("encrypted");
+        let db_path = dir.join("medicine_system.db");
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch("CREATE TABLE t(v TEXT); INSERT INTO t VALUES('保密药方');")
+            .unwrap();
+
+        let info = create_backup_file(&conn, &dir, "medicine_system_20261030_080000", true)
+            .expect("加密备份应成功");
+        assert!(info.encrypted, "清单结果应标记加密");
+        let backup_path = std::path::PathBuf::from(&info.backup_path);
+        let blob = std::fs::read(&backup_path).unwrap();
+        assert!(
+            crate::security::is_dpapi_blob(&blob),
+            "备份文件应为 DPAPI 密文"
+        );
+        // 密文不再能作为 SQLite 读取（内容已整体加密；Connection::open 是懒校验，
+        // 必须实际查询才会报 "file is not a database"）
+        {
+            let probe = Connection::open(&backup_path).unwrap();
+            assert!(
+                probe
+                    .query_row("SELECT COUNT(*) FROM t", [], |r| r.get::<_, i64>(0))
+                    .is_err(),
+                "密文不应能当 SQLite 查询"
+            );
+        }
+
+        // 解密后内容校验和应与清单一致（与还原路径的校验口径相同）
+        let plain = crate::security::dpapi_unprotect(&blob).expect("解密应成功");
+        use sha2::Digest;
+        let mut hasher = sha2::Sha256::new();
+        hasher.update(&plain);
+        let hex: String = hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(hex, info.checksum, "清单 checksum 应为明文的 SHA256");
+
+        drop(conn);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

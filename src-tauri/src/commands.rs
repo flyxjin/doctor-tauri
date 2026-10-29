@@ -39,11 +39,11 @@ use crate::models::*;
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tauri::{Manager, State};
 
 /// 记录操作日志
-fn log_operation(
+pub(crate) fn log_operation(
     conn: &Connection,
     op_type: &str,
     target_type: &str,
@@ -2985,6 +2985,7 @@ pub(crate) fn compute_file_sha256(path: &PathBuf) -> Result<String, String> {
 ///
 /// 备份文件：%APPDATA%/com.medicine.system/backups/medicine_system_YYYYMMDD_HHMMSS.db
 /// 清单文件：%APPDATA%/com.medicine.system/backups/medicine_system_YYYYMMDD_HHMMSS.json
+/// 是否加密由应用设置 backup_encrypted 决定（默认开启，DPAPI 绑定当前 Windows 账户）
 #[tauri::command]
 pub fn create_backup(
     app_handle: tauri::AppHandle,
@@ -3003,18 +3004,18 @@ pub fn create_backup(
             "medicine_system_{}",
             chrono::Local::now().format("%Y%m%d_%H%M%S")
         );
-        info = crate::backup::create_backup_file(&conn, &app_data_dir, &stem)?;
+        let encrypt = crate::security::backup_encryption_enabled(&conn)?;
+        info = crate::backup::create_backup_file(&conn, &app_data_dir, &stem, encrypt)?;
         backup_filename = format!("{stem}.db");
     }
 
     let conn = state.lock()?;
-    log_operation(
-        &conn,
-        "BACKUP",
-        "database",
-        0,
-        &format!("创建备份: {backup_filename}"),
-    )?;
+    let detail = if info.encrypted {
+        format!("创建加密备份: {backup_filename}")
+    } else {
+        format!("创建备份: {backup_filename}")
+    };
+    log_operation(&conn, "BACKUP", "database", 0, &detail)?;
 
     Ok(info)
 }
@@ -3064,6 +3065,7 @@ pub fn list_backups(app_handle: tauri::AppHandle) -> Result<Vec<BackupEntry>, St
             .unwrap_or("")
             .to_string();
         let created_at = value["created_at"].as_str().unwrap_or("").to_string();
+        let encrypted = value["encrypted"].as_bool().unwrap_or(false);
         if backup_path.is_empty() {
             continue;
         }
@@ -3072,6 +3074,7 @@ pub fn list_backups(app_handle: tauri::AppHandle) -> Result<Vec<BackupEntry>, St
             file_size,
             checksum,
             created_at,
+            encrypted,
         });
     }
 
@@ -3085,7 +3088,8 @@ pub fn list_backups(app_handle: tauri::AppHandle) -> Result<Vec<BackupEntry>, St
 /// 还原流程（顺序不可调换）：
 /// 1. 验证备份路径合法性（必须在 backups 目录下）
 /// 2. checkpoint 落盘 → **还原前自动备份当前库**（失败则中止，保证有退路）
-/// 3. 复制备份到临时文件并校验 SHA256（失败则不动当前库）
+/// 3. `restore_backup_impl`：**强制**读取清单并校验完整性（v1.14.0 起无清单拒绝还原，
+///    不再"清单存在才校验"），加密备份先 DPAPI 解密为明文再校验
 /// 4. 持锁完成「关闭旧连接 → 清理 -wal/-shm → 原子替换 → 重开连接」
 ///    （v1.13.0 修复：旧实现先 rename 后 reopen，Windows 下旧连接仍持有 db 文件句柄，
 ///     rename 必然报 os error 5（拒绝访问），还原功能实际完全不可用）
@@ -3128,47 +3132,12 @@ pub fn restore_backup(
             chrono::Local::now().format("%Y%m%d_%H%M%S")
         );
         let conn = state.lock()?;
-        crate::backup::create_backup_file(&conn, &app_data_dir, &stem)
+        let encrypt = crate::security::backup_encryption_enabled(&conn)?;
+        crate::backup::create_backup_file(&conn, &app_data_dir, &stem, encrypt)
             .map_err(|e| format!("还原前自动备份失败，已中止还原: {e}"))?;
     }
 
-    // 先复制到临时文件，再原子替换，避免还原失败导致数据丢失
-    let tmp_path = db_path.with_extension("db.restoring");
-    std::fs::copy(&src, &tmp_path).map_err(|e| format!("还原备份失败: {e}"))?;
-
-    // 校验 SHA256（如果备份清单存在）
-    let manifest_path = src.with_extension("json");
-    if manifest_path.exists() {
-        let manifest_str = std::fs::read_to_string(&manifest_path)
-            .map_err(|e| format!("读取备份清单失败: {e}"))?;
-        let manifest: serde_json::Value =
-            serde_json::from_str(&manifest_str).map_err(|e| format!("解析备份清单失败: {e}"))?;
-        // 兼容旧版 md5 和新版 checksum
-        if let Some(expected) = manifest["checksum"]
-            .as_str()
-            .or_else(|| manifest["md5"].as_str())
-        {
-            let actual = compute_file_sha256(&tmp_path)?;
-            if actual != expected {
-                let _ = std::fs::remove_file(&tmp_path);
-                return Err(format!("备份文件校验失败，期望 {expected}，实际 {actual}"));
-            }
-        }
-    }
-
-    // 关键顺序：必须先关闭旧连接，再覆盖数据库文件。
-    // Windows 下 SQLite 持有 db 文件句柄，旧连接未关闭时 rename 覆盖会失败（os error 5）。
-    // replace_with_file 持锁完成 关闭→清理 WAL→替换→重开，避免替换间隙其它命令拿到断开的连接。
-    if let Err(e) = state.replace_with_file(&tmp_path, &db_path) {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(format!("还原失败（当前数据未受影响）: {e}"));
-    }
-
-    // 恢复的备份 schema 可能落后于当前代码（如 008/009 迁移前的备份），
-    // 必须立即补跑迁移（幂等），否则后续 SQL 会因缺表/缺列全部失败
-    state.run_migrations().map_err(|e| {
-        format!("还原成功但升级数据库结构失败，请用 backups 目录中的 pre_restore 备份回退: {e}")
-    })?;
+    restore_backup_impl(&src, &db_path, &state)?;
 
     let conn = state.lock()?;
     log_operation(
@@ -3178,6 +3147,84 @@ pub fn restore_backup(
         0,
         &format!("从备份还原: {}", src.display()),
     )?;
+
+    Ok(())
+}
+
+/// 还原核心（供命令与单测共用）：强制清单校验 → 加密备份解密 → 原子替换 → 补跑迁移
+///
+/// 校验规则（v1.14.0 收紧）：
+/// - 备份**必须**携带清单文件，缺清单直接拒绝（旧版"清单存在才校验"会放过被篡改的备份）；
+/// - 清单**必须**包含校验值，缺校验值直接拒绝；
+/// - `encrypted: true` 的备份先经 DPAPI 解密为明文写入临时文件，再按清单 checksum
+///   （明文 SHA256）校验——换电脑/换 Windows 账户时解密失败并给出明确提示。
+pub(crate) fn restore_backup_impl(
+    src: &Path,
+    db_path: &Path,
+    state: &DbState,
+) -> Result<(), String> {
+    let manifest_path = src.with_extension("json");
+    if !manifest_path.exists() {
+        return Err(format!(
+            "备份缺少完整性清单（{}），无法验证备份来源，已拒绝还原。\
+             该备份可能不完整或来自极旧版本，请重新创建备份后再试。",
+            manifest_path.display()
+        ));
+    }
+    let manifest_str =
+        std::fs::read_to_string(&manifest_path).map_err(|e| format!("读取备份清单失败: {e}"))?;
+    let manifest: serde_json::Value =
+        serde_json::from_str(&manifest_str).map_err(|e| format!("解析备份清单失败: {e}"))?;
+    // 兼容旧版 md5 字段名；但校验值本身不可缺失
+    let expected = manifest["checksum"]
+        .as_str()
+        .or_else(|| manifest["md5"].as_str())
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "备份清单缺少校验值，无法验证完整性，已拒绝还原".to_string())?;
+    let encrypted = manifest["encrypted"].as_bool().unwrap_or(false);
+
+    // 先生成待还原内容到临时文件，再原子替换，避免还原失败导致数据丢失
+    let tmp_path = db_path.with_extension("db.restoring");
+    let stage_result = if encrypted {
+        std::fs::read(src)
+            .map_err(|e| format!("读取备份文件失败: {e}"))
+            .and_then(|blob| crate::security::dpapi_unprotect(&blob))
+            .and_then(|plain| {
+                std::fs::write(&tmp_path, &plain).map_err(|e| format!("写入临时文件失败: {e}"))
+            })
+    } else {
+        std::fs::copy(src, &tmp_path)
+            .map(|_| ())
+            .map_err(|e| format!("还原备份失败: {e}"))
+    };
+    if let Err(e) = stage_result {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+
+    // 强制完整性校验：校验对象是临时文件（加密备份已在此前解密为明文）
+    let actual = compute_file_sha256(&tmp_path.to_path_buf())?;
+    if actual != expected {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!(
+            "备份文件完整性校验失败，期望 {expected}，实际 {actual}"
+        ));
+    }
+
+    // 关键顺序：必须先关闭旧连接，再覆盖数据库文件。
+    // Windows 下 SQLite 持有 db 文件句柄，旧连接未关闭时 rename 覆盖会失败（os error 5）。
+    // replace_with_file 持锁完成 关闭→清理 WAL→替换→重开，避免替换间隙其它命令拿到断开的连接。
+    if let Err(e) = state.replace_with_file(&tmp_path, db_path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!("还原失败（当前数据未受影响）: {e}"));
+    }
+
+    // 恢复的备份 schema 可能落后于当前代码（如 008/009 迁移前的备份），
+    // 必须立即补跑迁移（幂等），否则后续 SQL 会因缺表/缺列全部失败
+    state.run_migrations().map_err(|e| {
+        format!("还原成功但升级数据库结构失败，请用 backups 目录中的 pre_restore 备份回退: {e}")
+    })?;
 
     Ok(())
 }
@@ -4935,5 +4982,169 @@ mod tests {
         assert_eq!(amount, 45.0);
         assert_eq!(method, "wechat");
         assert_eq!(count, 1, "一个处方只应有一条收款记录");
+    }
+
+    // ---------- 备份还原：强制清单校验 + 加密备份解密（v1.14.0） ----------
+
+    /// 还原测试的独立临时目录（含进程/纳秒后缀，避免并行用例互踩）
+    fn restore_test_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "restore_impl_test_{}_{}_{tag}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// 用独立连接生成一份带标记表的源库文件，返回其路径
+    fn write_source_db(dir: &Path, name: &str) -> PathBuf {
+        let src = dir.join(name);
+        let conn = Connection::open(&src).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE restore_marker (id INTEGER PRIMARY KEY);
+             INSERT INTO restore_marker (id) VALUES (42);",
+        )
+        .unwrap();
+        drop(conn);
+        src
+    }
+
+    /// 写清单文件；checksum 为该文件的 SHA256
+    fn write_manifest(src: &Path, checksum: &str, encrypted: bool) {
+        let manifest = serde_json::json!({
+            "backup_path": src.to_string_lossy(),
+            "checksum": checksum,
+            "created_at": "2026-10-30 08:00:00",
+            "encrypted": encrypted,
+        });
+        std::fs::write(
+            src.with_extension("json"),
+            serde_json::to_string_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn test_restore_requires_manifest() {
+        let dir = restore_test_dir("no_manifest");
+        let db_path = dir.join("medicine_system.db");
+        let state = DbState::new(&db_path).unwrap();
+        state.run_migrations().unwrap();
+
+        // 无清单的备份必须被拒绝（v1.14.0 收紧：旧实现清单缺失时跳过校验直接还原）
+        let src = write_source_db(&dir, "backup_no_manifest.db");
+        let err = restore_backup_impl(&src, &db_path, &state).unwrap_err();
+        assert!(err.contains("清单"), "错误信息应提到清单: {err}");
+        drop(state);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_restore_rejects_manifest_without_checksum() {
+        let dir = restore_test_dir("no_checksum");
+        let db_path = dir.join("medicine_system.db");
+        let state = DbState::new(&db_path).unwrap();
+        state.run_migrations().unwrap();
+
+        let src = write_source_db(&dir, "backup_no_checksum.db");
+        let manifest = serde_json::json!({ "checksum": "", "encrypted": false });
+        std::fs::write(
+            src.with_extension("json"),
+            serde_json::to_string_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+        let err = restore_backup_impl(&src, &db_path, &state).unwrap_err();
+        assert!(err.contains("校验值"), "缺校验值应被拒绝: {err}");
+        drop(state);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_restore_rejects_checksum_mismatch() {
+        let dir = restore_test_dir("bad_checksum");
+        let db_path = dir.join("medicine_system.db");
+        let state = DbState::new(&db_path).unwrap();
+        state.run_migrations().unwrap();
+
+        let src = write_source_db(&dir, "backup_bad.db");
+        write_manifest(&src, "deadbeef", false);
+        let err = restore_backup_impl(&src, &db_path, &state).unwrap_err();
+        assert!(err.contains("完整性校验失败"), "校验不匹配应报错: {err}");
+        // 当前库必须未被替换：业务表仍可查询
+        {
+            let conn = state.lock().unwrap();
+            let count: i64 = conn
+                .query_row("SELECT COUNT(*) FROM medicines", [], |r| r.get(0))
+                .unwrap();
+            assert!(count > 0, "校验失败后当前库不应被破坏");
+        }
+        drop(state);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_restore_plaintext_roundtrip() {
+        let dir = restore_test_dir("plain_roundtrip");
+        let db_path = dir.join("medicine_system.db");
+        let state = DbState::new(&db_path).unwrap();
+        state.run_migrations().unwrap();
+
+        let src = write_source_db(&dir, "backup_plain.db");
+        let expected = compute_file_sha256(&src.to_path_buf()).unwrap();
+        write_manifest(&src, &expected, false);
+
+        restore_backup_impl(&src, &db_path, &state).expect("明文备份还原应成功");
+
+        {
+            let conn = state.lock().unwrap();
+            let marker: i64 = conn
+                .query_row("SELECT id FROM restore_marker", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(marker, 42, "还原后应能读到备份中的数据");
+        }
+        drop(state);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 加密备份还原：先 DPAPI 解密，再按明文 SHA256 校验后替换（仅 Windows）
+    #[cfg(windows)]
+    #[test]
+    fn test_restore_encrypted_roundtrip() {
+        let dir = restore_test_dir("encrypted_roundtrip");
+        let db_path = dir.join("medicine_system.db");
+        let state = DbState::new(&db_path).unwrap();
+        state.run_migrations().unwrap();
+
+        // 源库明文 → 加密为备份
+        let plain_src = write_source_db(&dir, "plain_src.db");
+        let plain = std::fs::read(&plain_src).unwrap();
+        let plain_sha = {
+            use sha2::Digest;
+            let mut h = sha2::Sha256::new();
+            h.update(&plain);
+            h.finalize()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        };
+        let src = dir.join("backup_encrypted.db");
+        std::fs::write(&src, crate::security::dpapi_protect(&plain).unwrap()).unwrap();
+        write_manifest(&src, &plain_sha, true);
+
+        restore_backup_impl(&src, &db_path, &state).expect("加密备份还原应成功");
+
+        {
+            let conn = state.lock().unwrap();
+            let marker: i64 = conn
+                .query_row("SELECT id FROM restore_marker", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(marker, 42);
+        }
+        drop(state);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

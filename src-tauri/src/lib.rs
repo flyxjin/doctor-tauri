@@ -4,6 +4,7 @@ mod commands;
 mod compatibility;
 mod db;
 mod models;
+mod security;
 mod updater;
 
 use db::DbState;
@@ -96,6 +97,13 @@ pub fn run() {
             commands::list_backups,
             commands::restore_backup,
             commands::delete_backup,
+            // 数据安全（应用锁）
+            security::security_get_status,
+            security::security_setup_lock,
+            security::security_verify_lock,
+            security::security_recover_lock,
+            security::security_disable_lock,
+            security::security_change_pin,
             // 自动更新
             updater::check_for_update,
             updater::download_update,

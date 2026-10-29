@@ -1,10 +1,14 @@
-import { lazy, Suspense } from 'react';
+import { lazy, Suspense, useState } from 'react';
 import { HashRouter, Navigate, Route, Routes } from 'react-router-dom';
-import { ConfigProvider, App as AntdApp, Spin, theme as antdTheme } from 'antd';
+import { useQuery } from '@tanstack/react-query';
+import { ConfigProvider, App as AntdApp, Button, Result, Spin, theme as antdTheme } from 'antd';
 import type { ThemeConfig } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
 import MainLayout from '@/layouts/MainLayout';
 import ErrorBoundary from '@/components/ErrorBoundary';
+import LockScreen from '@/components/LockScreen';
+import { getSecurityStatus } from '@/api/tauri';
+import { formatError } from '@/utils/formatError';
 import { ThemeProvider, useThemeMode, type ThemeMode } from '@/theme/ThemeContext';
 
 /** 路由懒加载：按需加载页面组件，减小首屏包体积 */
@@ -141,93 +145,142 @@ const THEME_BY_MODE: Record<ThemeMode, ThemeConfig> = {
   dark: darkTheme,
 };
 
+/** 启动锁定门禁：启用应用锁后，PIN 校验通过前不挂载路由（任何页面与数据查询都不加载）
+ *
+ * - 状态查询失败时保守地不放行（fail-closed），给出重试入口；
+ * - 未启用应用锁（或已解锁）时直接渲染主界面。
+ */
+function SecurityGate({ children }: { children: React.ReactNode }) {
+  const [unlocked, setUnlocked] = useState(false);
+  const {
+    data: status,
+    isLoading,
+    isError,
+    error,
+    refetch,
+    isFetching,
+  } = useQuery({
+    queryKey: ['security-status'],
+    queryFn: getSecurityStatus,
+    staleTime: 0,
+  });
+
+  if (isLoading) {
+    return (
+      <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '100vh' }}>
+        <Spin size="large" tip="正在启动..." />
+      </div>
+    );
+  }
+  if (isError) {
+    return (
+      <Result
+        status="error"
+        title="安全状态检查失败"
+        subTitle={formatError(error)}
+        extra={
+          <Button type="primary" loading={isFetching} onClick={() => void refetch()}>
+            重试
+          </Button>
+        }
+      />
+    );
+  }
+  if (status?.enabled && !unlocked) {
+    return <LockScreen onUnlock={() => setUnlocked(true)} />;
+  }
+  return <>{children}</>;
+}
+
 /** 内部应用组件：根据当前主题模式选择对应的 antd 主题配置 */
 function AppInner() {
   const { mode } = useThemeMode();
   return (
     <ConfigProvider locale={zhCN} theme={THEME_BY_MODE[mode]}>
       <AntdApp>
-        <HashRouter>
-          <ErrorBoundary>
-            <Routes>
-              <Route path="/" element={<MainLayout />}>
-                <Route
-                  index
-                  element={
-                    <Suspense fallback={<PageLoading />}>
-                      <Dashboard />
-                    </Suspense>
-                  }
-                />
-                <Route
-                  path="medicines"
-                  element={
-                    <Suspense fallback={<PageLoading />}>
-                      <MedicineList />
-                    </Suspense>
-                  }
-                />
-                <Route
-                  path="prescription"
-                  element={
-                    <Suspense fallback={<PageLoading />}>
-                      <Prescription />
-                    </Suspense>
-                  }
-                />
-                <Route
-                  path="patients"
-                  element={
-                    <Suspense fallback={<PageLoading />}>
-                      <Patients />
-                    </Suspense>
-                  }
-                />
-                <Route
-                  path="inventory"
-                  element={
-                    <Suspense fallback={<PageLoading />}>
-                      <Inventory />
-                    </Suspense>
-                  }
-                />
-                <Route
-                  path="history"
-                  element={
-                    <Suspense fallback={<PageLoading />}>
-                      <History />
-                    </Suspense>
-                  }
-                />
-                <Route
-                  path="statistics"
-                  element={
-                    <Suspense fallback={<PageLoading />}>
-                      <Statistics />
-                    </Suspense>
-                  }
-                />
-                <Route
-                  path="batch-import"
-                  element={
-                    <Suspense fallback={<PageLoading />}>
-                      <BatchImport />
-                    </Suspense>
-                  }
-                />
-                <Route
-                  path="settings"
-                  element={
-                    <Suspense fallback={<PageLoading />}>
-                      <Settings />
-                    </Suspense>
-                  }
-                />
-                <Route path="*" element={<Navigate to="/" replace />} />
-              </Route>
-            </Routes>
-          </ErrorBoundary>
-        </HashRouter>
+        <SecurityGate>
+          <HashRouter>
+            <ErrorBoundary>
+              <Routes>
+                <Route path="/" element={<MainLayout />}>
+                  <Route
+                    index
+                    element={
+                      <Suspense fallback={<PageLoading />}>
+                        <Dashboard />
+                      </Suspense>
+                    }
+                  />
+                  <Route
+                    path="medicines"
+                    element={
+                      <Suspense fallback={<PageLoading />}>
+                        <MedicineList />
+                      </Suspense>
+                    }
+                  />
+                  <Route
+                    path="prescription"
+                    element={
+                      <Suspense fallback={<PageLoading />}>
+                        <Prescription />
+                      </Suspense>
+                    }
+                  />
+                  <Route
+                    path="patients"
+                    element={
+                      <Suspense fallback={<PageLoading />}>
+                        <Patients />
+                      </Suspense>
+                    }
+                  />
+                  <Route
+                    path="inventory"
+                    element={
+                      <Suspense fallback={<PageLoading />}>
+                        <Inventory />
+                      </Suspense>
+                    }
+                  />
+                  <Route
+                    path="history"
+                    element={
+                      <Suspense fallback={<PageLoading />}>
+                        <History />
+                      </Suspense>
+                    }
+                  />
+                  <Route
+                    path="statistics"
+                    element={
+                      <Suspense fallback={<PageLoading />}>
+                        <Statistics />
+                      </Suspense>
+                    }
+                  />
+                  <Route
+                    path="batch-import"
+                    element={
+                      <Suspense fallback={<PageLoading />}>
+                        <BatchImport />
+                      </Suspense>
+                    }
+                  />
+                  <Route
+                    path="settings"
+                    element={
+                      <Suspense fallback={<PageLoading />}>
+                        <Settings />
+                      </Suspense>
+                    }
+                  />
+                  <Route path="*" element={<Navigate to="/" replace />} />
+                </Route>
+              </Routes>
+            </ErrorBoundary>
+          </HashRouter>
+        </SecurityGate>
       </AntdApp>
     </ConfigProvider>
   );

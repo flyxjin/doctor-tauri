@@ -42,9 +42,11 @@ import {
   listBackups,
   openUninstallPanel,
   setAppSetting,
+  setupSecurityLock,
 } from '@/api/tauri';
 import { formatFileSize } from '@/utils/format';
 import { formatError } from '@/utils/formatError';
+import { showRecoveryCodeModal } from '@/utils/lockRecovery';
 import { hasUnsavedChanges } from '@/utils/unsavedGuard';
 import { APP_VERSION } from '@/constants/version';
 import { useThemeMode } from '@/theme/ThemeContext';
@@ -138,6 +140,9 @@ export default function MainLayout() {
   const [wizClinicAddress, setWizClinicAddress] = useState('');
   const [wizClinicPhone, setWizClinicPhone] = useState('');
   const [wizExpiryDays, setWizExpiryDays] = useState<number>(30);
+  // 向导第 3 步「安全保护」：选填，填写则启用应用锁
+  const [wizPin, setWizPin] = useState('');
+  const [wizPinConfirm, setWizPinConfirm] = useState('');
   const [wizSaving, setWizSaving] = useState(false);
   const wizardHandledRef = useRef(false);
 
@@ -163,7 +168,7 @@ export default function MainLayout() {
     setWizExpiryDays(Number.isFinite(days) && days > 0 ? Math.min(365, Math.round(days)) : 30);
   }, [wizardOpen, appSettings]);
 
-  const goWizardNext = () => setWizardStep((s) => Math.min(s + 1, 2));
+  const goWizardNext = () => setWizardStep((s) => Math.min(s + 1, 3));
   const goWizardPrev = () => setWizardStep((s) => Math.max(s - 1, 0));
 
   const saveWizClinic = async (): Promise<boolean> => {
@@ -183,7 +188,8 @@ export default function MainLayout() {
   /**
    * 结束向导。
    * - skip=true：用户主动跳过/关闭，仅写入 first_run_done 标记；
-   * - skip=false：保存诊所信息 + 预警天数后再写标记。
+   * - skip=false：保存诊所信息 + 预警天数；第 3 步填写了 PIN 则一并启用应用锁
+   *   （成功后展示一次性恢复码），失败则留在向导可重试或清空 PIN 放弃。
    * 标记写入失败也不阻塞主界面：关闭向导并提示稍后在设置页重试。
    */
   const finishWizard = async (skip = false) => {
@@ -193,14 +199,42 @@ export default function MainLayout() {
         const saved = await saveWizClinic();
         // 保存失败则留在向导，用户可重试或选择跳过
         if (!saved) return;
+
+        // 可选安全保护：填写了 PIN 才启用
+        let recovery = '';
+        if (wizPin.trim()) {
+          if (!/^\d{4,12}$/.test(wizPin.trim())) {
+            message.error('应用锁 PIN 需为 4~12 位数字，可清空后跳过该步');
+            return;
+          }
+          if (wizPin !== wizPinConfirm) {
+            message.error('两次输入的 PIN 不一致，请检查后重试');
+            return;
+          }
+          recovery = await setupSecurityLock(wizPin.trim());
+        }
+
+        await setAppSetting('first_run_done', '1');
+        await queryClient.invalidateQueries({ queryKey: ['app-settings'] });
+        setWizardOpen(false);
+        if (recovery) {
+          message.success('基础设置完成，应用锁已启用');
+          showRecoveryCodeModal(modal, recovery);
+        } else {
+          message.success('基础设置完成，开始使用吧');
+        }
+      } else {
+        await setAppSetting('first_run_done', '1');
+        await queryClient.invalidateQueries({ queryKey: ['app-settings'] });
+        setWizardOpen(false);
+        message.success('已跳过向导，可随时在「系统设置」补充诊所信息');
       }
-      await setAppSetting('first_run_done', '1');
-      await queryClient.invalidateQueries({ queryKey: ['app-settings'] });
-      setWizardOpen(false);
-      message.success(
-        skip ? '已跳过向导，可随时在「系统设置」补充诊所信息' : '基础设置完成，开始使用吧',
-      );
     } catch (e) {
+      if (!skip && wizPin.trim()) {
+        // 应用锁设置失败：留在向导，用户可重试或清空 PIN
+        message.error(`设置应用锁失败：${formatError(e)}，可重试或清空 PIN 后跳过`);
+        return;
+      }
       // 标记失败不阻塞主界面：关闭向导，仅提示
       setWizardOpen(false);
       message.warning(`向导状态保存失败：${formatError(e)}，可稍后在「系统设置」重试`);
@@ -609,7 +643,7 @@ export default function MainLayout() {
           <Button key="prev" disabled={wizardStep === 0 || wizSaving} onClick={goWizardPrev}>
             上一步
           </Button>,
-          wizardStep < 2 ? (
+          wizardStep < 3 ? (
             <Button key="next" type="primary" onClick={goWizardNext}>
               下一步
             </Button>
@@ -628,7 +662,12 @@ export default function MainLayout() {
         <Steps
           size="small"
           current={wizardStep}
-          items={[{ title: '诊所信息' }, { title: '预警设置' }, { title: '完成' }]}
+          items={[
+            { title: '诊所信息' },
+            { title: '预警设置' },
+            { title: '安全保护' },
+            { title: '完成' },
+          ]}
           style={{ marginBottom: 24 }}
         />
         {wizardStep === 0 && (
@@ -679,12 +718,38 @@ export default function MainLayout() {
           </Space>
         )}
         {wizardStep === 2 && (
+          <Space direction="vertical" size={12} style={{ width: '100%' }}>
+            <Typography.Paragraph type="secondary" style={{ marginBottom: 0 }}>
+              启用后每次启动都需要输入 PIN 码解锁，保护患者档案与经营数据。
+              此步可跳过，之后可在「系统设置 → 数据安全」随时启用。
+            </Typography.Paragraph>
+            <Input.Password
+              placeholder="PIN 码（4~12 位数字，选填）"
+              value={wizPin}
+              maxLength={12}
+              inputMode="numeric"
+              onChange={(e) => setWizPin(e.target.value.replace(/\D/g, ''))}
+            />
+            <Input.Password
+              placeholder="再次输入 PIN 码确认"
+              value={wizPinConfirm}
+              maxLength={12}
+              inputMode="numeric"
+              onChange={(e) => setWizPinConfirm(e.target.value.replace(/\D/g, ''))}
+            />
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              启用成功会生成 8 位恢复码（忘记 PIN 时唯一的重置方式），请提前准备纸笔记录。
+            </Typography.Text>
+          </Space>
+        )}
+        {wizardStep === 3 && (
           <Space direction="vertical" size={8} style={{ width: '100%' }}>
             <Typography.Paragraph style={{ marginBottom: 0 }}>
               点击「完成」保存以上设置并关闭向导。
             </Typography.Paragraph>
             <Typography.Text type="secondary">
-              诊所：{wizClinicName.trim() || '未填写'} · 库存预警：{wizExpiryDays} 天
+              诊所：{wizClinicName.trim() || '未填写'} · 库存预警：{wizExpiryDays} 天 · 应用锁：
+              {wizPin.trim() ? '启用' : '未启用'}
             </Typography.Text>
             <Typography.Text type="secondary">
               向导只会在全新安装后出现一次，之后可在「系统设置」页随时修改。

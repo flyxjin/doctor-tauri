@@ -11,10 +11,13 @@ import {
   Descriptions,
   Input,
   InputNumber,
+  Modal,
   Popconfirm,
   Progress,
   Select,
   Space,
+  Spin,
+  Switch,
   Table,
   Tag,
   Typography,
@@ -33,28 +36,34 @@ import {
   ImportOutlined,
   ReloadOutlined,
   RollbackOutlined,
+  SafetyCertificateOutlined,
   SaveOutlined,
   SwapOutlined,
 } from '@ant-design/icons';
 import {
+  changeSecurityPin,
   checkForUpdate,
   createBackup,
   deleteBackup,
+  disableSecurityLock,
   downloadImportTemplate,
   downloadUpdate,
   exportMedicinesCsv,
   getAppSettings,
+  getSecurityStatus,
   installUpdate,
   listBackups,
   listOperationLogs,
   restoreBackup,
   saveTextToDownloads,
   setAppSetting,
+  setupSecurityLock,
 } from '@/api/tauri';
 import EmptyState from '@/components/EmptyState';
 import QueryErrorAlert from '@/components/QueryErrorAlert';
 import { compareVersions, formatFileSize } from '@/utils/format';
 import { formatError } from '@/utils/formatError';
+import { showRecoveryCodeModal } from '@/utils/lockRecovery';
 import { APP_VERSION } from '@/constants/version';
 import type { BackupEntry, DownloadProgress, OperationLog, UpdateInfo } from '@/types';
 
@@ -84,6 +93,99 @@ export default function SettingsPage() {
   // 数据导入导出入口的加载态
   const [templateLoading, setTemplateLoading] = useState(false);
   const [exportMedLoading, setExportMedLoading] = useState(false);
+
+  // 数据安全：应用锁状态 + PIN 管理弹窗
+  const { data: securityStatus, refetch: refetchSecurity } = useQuery({
+    queryKey: ['security-status'],
+    queryFn: getSecurityStatus,
+  });
+  const [lockModal, setLockModal] = useState<null | 'setup' | 'change' | 'disable'>(null);
+  const [pinA, setPinA] = useState('');
+  const [pinB, setPinB] = useState('');
+  const [oldPin, setOldPin] = useState('');
+  const [lockBusy, setLockBusy] = useState(false);
+
+  const resetPinInputs = () => {
+    setPinA('');
+    setPinB('');
+    setOldPin('');
+  };
+
+  const closeLockModal = () => {
+    setLockModal(null);
+    resetPinInputs();
+  };
+
+  const showRecoveryCode = (code: string) => {
+    showRecoveryCodeModal(modal, code);
+  };
+
+  const handleSetupLock = async () => {
+    if (!/^\d{4,12}$/.test(pinA)) {
+      message.error('PIN 需为 4~12 位数字');
+      return;
+    }
+    if (pinA !== pinB) {
+      message.error('两次输入的 PIN 不一致');
+      return;
+    }
+    setLockBusy(true);
+    try {
+      const recovery = await setupSecurityLock(pinA);
+      closeLockModal();
+      void refetchSecurity();
+      message.success('应用锁已启用，下次启动需输入 PIN 解锁');
+      if (recovery) showRecoveryCode(recovery);
+    } catch (e) {
+      message.error(formatError(e));
+    } finally {
+      setLockBusy(false);
+    }
+  };
+
+  const handleChangePin = async () => {
+    if (!/^\d{4,12}$/.test(pinA)) {
+      message.error('新 PIN 需为 4~12 位数字');
+      return;
+    }
+    if (pinA !== pinB) {
+      message.error('两次输入的新 PIN 不一致');
+      return;
+    }
+    if (pinA === oldPin) {
+      message.warning('新 PIN 不能与当前 PIN 相同');
+      return;
+    }
+    setLockBusy(true);
+    try {
+      await changeSecurityPin(oldPin, pinA);
+      closeLockModal();
+      void refetchSecurity();
+      message.success('PIN 已修改');
+    } catch (e) {
+      message.error(formatError(e));
+    } finally {
+      setLockBusy(false);
+    }
+  };
+
+  const handleDisableLock = async () => {
+    if (!oldPin) {
+      message.warning('请输入当前 PIN 码');
+      return;
+    }
+    setLockBusy(true);
+    try {
+      await disableSecurityLock(oldPin);
+      closeLockModal();
+      void refetchSecurity();
+      message.success('应用锁已关闭');
+    } catch (e) {
+      message.error(formatError(e));
+    } finally {
+      setLockBusy(false);
+    }
+  };
 
   const { data: backups, isLoading: backupsLoading, isError: backupsError, error: backupsErr, refetch: refetchBackups, isFetching: backupsFetching } = useQuery({
     queryKey: ['backups'],
@@ -125,6 +227,21 @@ export default function SettingsPage() {
     },
     onError: (e: unknown) => message.error(formatError(e)),
   });
+
+  // 备份加密开关（app_settings: backup_encrypted，缺省视为开启）
+  const backupEncryptOn =
+    (appSettings?.find((s) => s.key === 'backup_encrypted')?.value ?? '1') !== '0';
+  const toggleBackupEncryption = async (on: boolean) => {
+    try {
+      await setAppSetting('backup_encrypted', on ? '1' : '0');
+      queryClient.invalidateQueries({ queryKey: ['app-settings'] });
+      message.success(
+        on ? '新备份将使用 DPAPI 加密' : '新备份将不加密（已有备份仍按其清单状态处理）',
+      );
+    } catch (e) {
+      message.error(formatError(e));
+    }
+  };
 
   const { data: operationLogs, isLoading: logsLoading, isError: logsError, error: logsErr, refetch: refetchLogs, isFetching: logsFetching } = useQuery({
     queryKey: ['operation-logs', logType, logDateRange?.[0]?.format('YYYY-MM-DD'), logDateRange?.[1]?.format('YYYY-MM-DD')],
@@ -353,6 +470,14 @@ export default function SettingsPage() {
       render: (v: number) => formatFileSize(v),
     },
     {
+      title: '加密',
+      dataIndex: 'encrypted',
+      key: 'encrypted',
+      width: 80,
+      render: (v: boolean | undefined) =>
+        v ? <Tag color="green">加密</Tag> : <Tag>明文</Tag>,
+    },
+    {
       title: '校验值',
       dataIndex: 'checksum',
       key: 'checksum',
@@ -530,6 +655,92 @@ export default function SettingsPage() {
           <Text type="secondary" style={{ fontSize: 12 }}>
             保存后新打印的处方笺会自动带上诊所抬头与联系方式；效期预警天数即时作用于库存页与首页预警。
           </Text>
+        </Space>
+      </Card>
+
+      {/* 数据安全：应用锁 + 备份加密 */}
+      <Card
+        title={
+          <Space>
+            <SafetyCertificateOutlined />
+            <span>数据安全</span>
+          </Space>
+        }
+        style={{ marginBottom: 16 }}
+      >
+        <Space direction="vertical" style={{ width: '100%' }} size={16}>
+          <div
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              gap: 16,
+              flexWrap: 'wrap',
+            }}
+          >
+            <div style={{ flex: 1, minWidth: 280 }}>
+              <div style={{ fontWeight: 600 }}>启动应用锁</div>
+              <Text type="secondary" style={{ fontSize: 12 }}>
+                启动时需输入 PIN 码才能进入系统，保护患者档案与经营数据；
+                连续输错 5 次将锁定 5 分钟。忘记 PIN 可用启用时保存的 8 位恢复码重置。
+              </Text>
+            </div>
+            {securityStatus === undefined ? (
+              <Spin size="small" />
+            ) : securityStatus.enabled ? (
+              <Space>
+                <Tag color="green">已启用</Tag>
+                <Button
+                  size="small"
+                  onClick={() => {
+                    resetPinInputs();
+                    setLockModal('change');
+                  }}
+                >
+                  修改 PIN
+                </Button>
+                <Button
+                  size="small"
+                  danger
+                  onClick={() => {
+                    resetPinInputs();
+                    setLockModal('disable');
+                  }}
+                >
+                  关闭应用锁
+                </Button>
+              </Space>
+            ) : (
+              <Button
+                type="primary"
+                size="small"
+                onClick={() => {
+                  resetPinInputs();
+                  setLockModal('setup');
+                }}
+              >
+                启用应用锁
+              </Button>
+            )}
+          </div>
+          <div
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              gap: 16,
+              flexWrap: 'wrap',
+            }}
+          >
+            <div style={{ flex: 1, minWidth: 280 }}>
+              <div style={{ fontWeight: 600 }}>备份文件加密</div>
+              <Text type="secondary" style={{ fontSize: 12 }}>
+                使用 Windows DPAPI 加密备份文件，密钥由当前 Windows 账户派生：
+                备份文件被复制到其他电脑或其他账户时将无法解密还原，仅在本机防盗用。
+              </Text>
+            </div>
+            <Switch checked={backupEncryptOn} onChange={(v) => void toggleBackupEncryption(v)} />
+          </div>
         </Space>
       </Card>
 
@@ -778,6 +989,107 @@ export default function SettingsPage() {
           }}
         />
       </Card>
+
+      {/* 应用锁：启用（设 PIN）/ 修改 PIN / 关闭（验 PIN） */}
+      <Modal
+        title="启用应用锁"
+        open={lockModal === 'setup'}
+        onCancel={closeLockModal}
+        okText="启用"
+        cancelText="取消"
+        confirmLoading={lockBusy}
+        okButtonProps={{ disabled: !pinA || !pinB }}
+        onOk={() => void handleSetupLock()}
+        width={440}
+      >
+        <Space direction="vertical" style={{ width: '100%' }} size={12}>
+          <Paragraph type="secondary" style={{ marginBottom: 0 }}>
+            启用后每次启动都需要输入 PIN 码解锁。启用成功会生成一个 8 位恢复码，
+            请务必保存（仅显示一次）。
+          </Paragraph>
+          <Input.Password
+            placeholder="PIN 码（4~12 位数字）"
+            value={pinA}
+            maxLength={12}
+            inputMode="numeric"
+            onChange={(e) => setPinA(e.target.value.replace(/\D/g, ''))}
+          />
+          <Input.Password
+            placeholder="再次输入 PIN 码确认"
+            value={pinB}
+            maxLength={12}
+            inputMode="numeric"
+            onChange={(e) => setPinB(e.target.value.replace(/\D/g, ''))}
+            onPressEnter={() => void handleSetupLock()}
+          />
+        </Space>
+      </Modal>
+
+      <Modal
+        title="修改应用锁 PIN"
+        open={lockModal === 'change'}
+        onCancel={closeLockModal}
+        okText="保存"
+        cancelText="取消"
+        confirmLoading={lockBusy}
+        okButtonProps={{ disabled: !oldPin || !pinA || !pinB }}
+        onOk={() => void handleChangePin()}
+        width={440}
+      >
+        <Space direction="vertical" style={{ width: '100%' }} size={12}>
+          <Input.Password
+            placeholder="当前 PIN 码"
+            value={oldPin}
+            maxLength={12}
+            inputMode="numeric"
+            onChange={(e) => setOldPin(e.target.value.replace(/\D/g, ''))}
+          />
+          <Input.Password
+            placeholder="新 PIN 码（4~12 位数字）"
+            value={pinA}
+            maxLength={12}
+            inputMode="numeric"
+            onChange={(e) => setPinA(e.target.value.replace(/\D/g, ''))}
+          />
+          <Input.Password
+            placeholder="再次输入新 PIN 码确认"
+            value={pinB}
+            maxLength={12}
+            inputMode="numeric"
+            onChange={(e) => setPinB(e.target.value.replace(/\D/g, ''))}
+            onPressEnter={() => void handleChangePin()}
+          />
+          <Paragraph type="secondary" style={{ marginBottom: 0, fontSize: 12 }}>
+            修改 PIN 不会改变启用时生成的恢复码。
+          </Paragraph>
+        </Space>
+      </Modal>
+
+      <Modal
+        title="关闭应用锁"
+        open={lockModal === 'disable'}
+        onCancel={closeLockModal}
+        okText="确认关闭"
+        cancelText="取消"
+        confirmLoading={lockBusy}
+        okButtonProps={{ danger: true, disabled: !oldPin }}
+        onOk={() => void handleDisableLock()}
+        width={440}
+      >
+        <Space direction="vertical" style={{ width: '100%' }} size={12}>
+          <Paragraph type="secondary" style={{ marginBottom: 0 }}>
+            关闭后启动应用不再需要 PIN 码，患者档案与经营数据将直接可见。
+          </Paragraph>
+          <Input.Password
+            placeholder="当前 PIN 码"
+            value={oldPin}
+            maxLength={12}
+            inputMode="numeric"
+            onChange={(e) => setOldPin(e.target.value.replace(/\D/g, ''))}
+            onPressEnter={() => void handleDisableLock()}
+          />
+        </Space>
+      </Modal>
     </div>
   );
 }

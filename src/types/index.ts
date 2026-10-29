@@ -251,6 +251,8 @@ export interface BackupInfo {
   file_size: number;
   checksum: string;
   created_at: string;
+  /** 备份文件是否经 Windows DPAPI 加密（旧备份缺省为 false） */
+  encrypted?: boolean;
 }
 
 /** 备份列表项 */
@@ -259,6 +261,30 @@ export interface BackupEntry {
   file_size: number;
   checksum: string;
   created_at: string;
+  /** 备份文件是否经 Windows DPAPI 加密（旧备份缺省为 false） */
+  encrypted?: boolean;
+}
+
+// ==================== 数据安全（应用锁） ====================
+
+/** 应用锁状态 */
+export interface SecurityStatus {
+  /** 是否已启用（已设置 PIN） */
+  enabled: boolean;
+  /** 锁定保护剩余秒数（连续输错触发；0 表示未锁定） */
+  locked_seconds: number;
+  /** 当前连续输错次数 */
+  failed_count: number;
+}
+
+/** PIN 校验结果：无论对错都以 resolve 返回，由 unlocked 区分 */
+export interface LockVerifyResult {
+  unlocked: boolean;
+  message: string;
+  /** 本次失败后剩余可尝试次数（锁定中为 0） */
+  remaining_attempts: number;
+  /** 锁定保护剩余秒数 */
+  locked_seconds: number;
 }
 
 // ==================== 客户管理（患者档案） ====================

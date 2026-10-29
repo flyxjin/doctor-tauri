@@ -443,6 +443,9 @@ pub struct BackupInfo {
     pub file_size: u64,
     pub checksum: String,
     pub created_at: String,
+    /// 备份文件是否经 Windows DPAPI 加密（v1.14.0 起；旧清单缺省视为明文）
+    #[serde(default)]
+    pub encrypted: bool,
 }
 
 /// 备份列表项
@@ -452,6 +455,34 @@ pub struct BackupEntry {
     pub file_size: u64,
     pub checksum: String,
     pub created_at: String,
+    /// 备份文件是否经 Windows DPAPI 加密（v1.14.0 起；旧清单缺省视为明文）
+    #[serde(default)]
+    pub encrypted: bool,
+}
+
+// ==================== 数据安全（应用锁） ====================
+
+/// 应用锁状态（启动门禁查询用）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SecurityStatus {
+    /// 是否已启用应用锁（已设置 PIN）
+    pub enabled: bool,
+    /// 当前处于锁定保护中的剩余秒数（连续输错触发；0 表示未锁定）
+    pub locked_seconds: i64,
+    /// 当前连续输错次数（未锁定时）
+    pub failed_count: u32,
+}
+
+/// PIN 校验结果：无论对错都以 Ok 返回，由 `unlocked` 区分，
+/// 前端据此展示剩余次数/锁定倒计时而非把拒绝当成系统错误
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LockVerifyResult {
+    pub unlocked: bool,
+    pub message: String,
+    /// 本次失败后剩余的可尝试次数（锁定中为 0）
+    pub remaining_attempts: u32,
+    /// 锁定保护剩余秒数（未锁定为 0）
+    pub locked_seconds: i64,
 }
 
 // ==================== 客户管理（患者档案） ====================

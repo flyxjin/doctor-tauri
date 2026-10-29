@@ -323,12 +323,14 @@ function seedDb(): Db {
       file_size: 1_863_424,
       checksum: 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678abcdef012345678901234abcd',
       created_at: `${daysAgo(9)} 23:00:11`,
+      encrypted: true,
     },
     {
       backup_path: 'C:/AppData/backups/medicine_system_demo2.db',
       file_size: 1_720_320,
       checksum: 'b2c3d4e5f60718293a4b5c6d7e8f9012345678abcdef012345678901234abcda1',
       created_at: `${daysAgo(16)} 22:47:03`,
+      encrypted: false,
     },
   ];
 
@@ -362,6 +364,57 @@ function seedDb(): Db {
 const db = seedDb();
 
 const respondOk = <T,>(data: T) => data;
+
+// ==================== 应用锁（演示）辅助 ====================
+
+/** 清除演示库中的全部应用锁键（关闭/重置共用） */
+function clearDemoLockKeys(): void {
+  for (const k of ['lock_pin_hash', 'lock_recovery_hash', 'lock_failed_count', 'lock_locked_until']) {
+    delete db.settings[k];
+  }
+}
+
+/** 演示版 PIN/恢复码校验：失败计数与锁定时长策略与真实后端同口径 */
+function demoVerifyPin(pin: string): {
+  unlocked: boolean;
+  message: string;
+  remaining_attempts: number;
+  locked_seconds: number;
+} {
+  if (!db.settings['lock_pin_hash']) throw new Error('应用锁未启用');
+  const until = Number(db.settings['lock_locked_until'] || 0);
+  const remaining = Math.max(0, Math.ceil(until - Date.now() / 1000));
+  if (remaining > 0) {
+    return {
+      unlocked: false,
+      message: `错误次数过多，已临时锁定，请等待 ${remaining} 秒后重试`,
+      remaining_attempts: 0,
+      locked_seconds: remaining,
+    };
+  }
+  if (pin === db.settings['lock_pin_hash']) {
+    db.settings['lock_failed_count'] = '0';
+    return { unlocked: true, message: '解锁成功', remaining_attempts: 5, locked_seconds: 0 };
+  }
+  const count = Number(db.settings['lock_failed_count'] || 0) + 1;
+  if (count >= 5) {
+    db.settings['lock_locked_until'] = String(Math.floor(Date.now() / 1000) + 300);
+    db.settings['lock_failed_count'] = '0';
+    return {
+      unlocked: false,
+      message: '连续错误 5 次，应用已锁定 300 秒',
+      remaining_attempts: 0,
+      locked_seconds: 300,
+    };
+  }
+  db.settings['lock_failed_count'] = String(count);
+  return {
+    unlocked: false,
+    message: `PIN 码错误，还可尝试 ${5 - count} 次`,
+    remaining_attempts: 5 - count,
+    locked_seconds: 0,
+  };
+}
 
 // ==================== 查询实现 ====================
 
@@ -877,9 +930,10 @@ const handlers: Record<string, Handler> = {
       file_size: 1_800_000 + db.prescriptions.length * 512,
       checksum: 'demo0checksum0000000000000000000000000000000000000000000000000000',
       created_at: now(),
+      encrypted: (db.settings['backup_encrypted'] ?? '1') !== '0',
     };
     db.backups.unshift(entry);
-    pushLog('BACKUP', 'database', 0, '创建数据库备份');
+    pushLog('BACKUP', 'database', 0, entry.encrypted ? '创建加密备份（演示）' : '创建备份（演示）');
     return entry;
   },
 
@@ -892,6 +946,64 @@ const handlers: Record<string, Handler> = {
 
   delete_backup: () => {
     pushLog('DELETE', 'backup', 0, '删除备份（演示）');
+    return null;
+  },
+
+  // ==================== 数据安全（应用锁） ====================
+  // 演示环境无 PBKDF2/DPAPI：PIN 与恢复码以明文键模拟，但失败计数/锁定时长
+  // 策略与真实后端同口径（5 次错误锁定 300 秒），便于完整体验解锁流程。
+
+  security_get_status: () => {
+    const enabled = Boolean(db.settings['lock_pin_hash']);
+    const until = Number(db.settings['lock_locked_until'] || 0);
+    const locked_seconds = Math.max(0, Math.ceil(until - Date.now() / 1000));
+    return {
+      enabled,
+      locked_seconds,
+      failed_count: Number(db.settings['lock_failed_count'] || 0),
+    };
+  },
+
+  security_setup_lock: ({ pin }) => {
+    const p = String(pin ?? '');
+    if (!/^\d{4,12}$/.test(p)) throw new Error('PIN 码长度需为 4~12 位数字');
+    const existed = Boolean(db.settings['lock_pin_hash']);
+    db.settings['lock_pin_hash'] = p;
+    db.settings['lock_failed_count'] = '0';
+    db.settings['lock_locked_until'] = '0';
+    if (!existed) {
+      db.settings['lock_recovery_hash'] = '86420013'; // 演示恢复码固定值
+    }
+    pushLog('UPDATE', 'security', 0, existed ? '修改应用锁 PIN（演示）' : '启用应用锁（演示）');
+    return existed ? '' : '86420013';
+  },
+
+  security_verify_lock: ({ pin }) => demoVerifyPin(String(pin ?? '')),
+
+  security_recover_lock: ({ code }) => {
+    if (!db.settings['lock_pin_hash']) throw new Error('应用锁未启用');
+    const result = demoVerifyPin(String(code ?? ''));
+    if (!result.unlocked) throw new Error(result.message);
+    clearDemoLockKeys();
+    pushLog('DELETE', 'security', 0, '通过恢复码重置应用锁（演示）');
+    return null;
+  },
+
+  security_disable_lock: ({ pin }) => {
+    const result = demoVerifyPin(String(pin ?? ''));
+    if (!result.unlocked) throw new Error(result.message);
+    clearDemoLockKeys();
+    pushLog('DELETE', 'security', 0, '关闭应用锁（演示）');
+    return null;
+  },
+
+  security_change_pin: ({ oldPin, newPin }) => {
+    const result = demoVerifyPin(String(oldPin ?? ''));
+    if (!result.unlocked) throw new Error(result.message);
+    if (!/^\d{4,12}$/.test(String(newPin ?? ''))) throw new Error('PIN 码长度需为 4~12 位数字');
+    db.settings['lock_pin_hash'] = String(newPin);
+    db.settings['lock_failed_count'] = '0';
+    pushLog('UPDATE', 'security', 0, '修改应用锁 PIN（演示）');
     return null;
   },
 

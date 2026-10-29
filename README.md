@@ -1,4 +1,4 @@
-# 中药材销售管理系统 v1.13.0
+# 中药材销售管理系统 v1.14.0
 
 > 面向中医诊所 / 中药房的桌面端开方与销售管理软件，内置 488 味药材库、169 张经典方剂模板、十八反十九畏配伍禁忌实时预警、患者过敏史冲突检测、批次效期 FEFO 出库。
 
@@ -16,6 +16,7 @@
 - **销售统计**：5 种时间范围 + 纯 SVG 销售趋势折线图（销售额 + 处方数双线）、热销药材 TOP10、CSV 导出
 - **患者档案**：患者 CRUD + 过敏史 + 既往病史、详情 Drawer 展示历史处方 + 消费统计 + 复诊一键复制处方
 - **系统设置**：数据备份与还原（SHA256 校验）+ 每日启动自动备份（保留 14 份自动备份）+ 超期提醒、操作日志查询（类型 + 日期范围筛选）、Gitee 无感自动更新（静默下载 + 下载后 SHA256 完整性校验 + 弹窗提示安装）、帮助/关于弹窗（F1）
+- **数据安全**：启动应用锁（PIN 门禁，PBKDF2 哈希存储，连错 5 次锁定 5 分钟且重启不可绕过，8 位恢复码找回）+ 备份文件 Windows DPAPI 加密（绑定当前 Windows 账户，复制到其他电脑无法解密）+ 无清单备份拒绝还原
 - **安全加固**：CSP 策略、SQL 全参数化、路径遍历防护、金额服务端重算、CRUD 全事务原子化、处方删除按批次精确回扣、更新包 SHA256 校验 + 下载源白名单 + 安装程序路径校验、CSV 公式注入防护（前后端）
 
 ---
@@ -24,13 +25,13 @@
 
 | 层 | 技术 | 说明 |
 |----|------|------|
-| 后端 | Rust + Tauri 2.x | `#[tauri::command]` 暴露 44 个 IPC 命令 |
+| 后端 | Rust + Tauri 2.x | `#[tauri::command]` 暴露 56 个 IPC 命令 |
 | 数据库 | rusqlite (bundled SQLite) | WAL 模式 + 5 项 PRAGMA 优化，9 张业务表 |
 | 前端 | React 19 + TypeScript 严格模式 | 函数组件 + Hooks |
 | UI 库 | Ant Design 5.x | 中文 locale，路由懒加载，侧边栏可折叠 |
 | 状态 | TanStack Query 5 | 服务端状态 + 自动失效 + staleTime 分级缓存 |
 | 构建 | Vite 5 | 生产产物分包：antd / react / query / icons / date 五 vendor chunk |
-| 测试 | Vitest + cargo test | 前端 84 测试 + 后端 85 测试 |
+| 测试 | Vitest + cargo test | 前端 84 测试 + 后端 101 测试 |
 
 ---
 
@@ -59,7 +60,7 @@ npm run tauri:build
 ```
 
 产物位置：
-- **NSIS 安装包**：`src-tauri/target/release/bundle/nsis/中药材销售管理系统_1.13.0_x64-setup.exe`（约 3 MB）
+- **NSIS 安装包**：`src-tauri/target/release/bundle/nsis/中药材销售管理系统_1.14.0_x64-setup.exe`（约 3 MB）
 - **便携 EXE**：`src-tauri/target/release/medicine-system.exe`（约 7 MB）
 
 > NSIS 安装包采用 `currentUser` 模式（v1.12.0 起），安装到当前用户的应用目录（**无需管理员权限**，更新全程免 UAC 弹窗），简体中文向导，支持 `/S` 静默安装参数。旧版（v1.11.0 及之前）为 `perMachine` 全机安装，升级后软件会自动检测旧版残留并引导清理。
@@ -162,17 +163,18 @@ npm run version:sync
 
 ### 9. 系统设置（Settings）
 
+- **数据安全**：启动应用锁（PIN 4~12 位、连错 5 次锁定 5 分钟、8 位恢复码找回）、备份文件加密开关（DPAPI，默认开启）
 - **版本信息**：当前版本 + 最新版本对比 + 更新日志
 - **无感自动更新**：启动后延迟 1.5s 后台静默检查 Gitee Release，发现新版本流式下载到 `%APPDATA%/com.medicine.system/downloads/`，下载完成后弹窗提示"立即更新"，用户确认后调用 NSIS 静默安装（`/S`）+ 应用自动退出
 - **手动更新路径**：手动点击"启动安装程序"显式走 NSIS 安装向导 UI
-- **数据备份**：一键创建备份（含 SHA256 校验），备份列表支持还原与删除
+- **数据备份**：一键创建备份（默认 DPAPI 加密 + SHA256 校验），备份列表支持还原与删除，还原强制要求清单校验
 - **操作日志**：最近 100 条操作记录，按类型筛选（CREATE / UPDATE / DELETE / STOCK / IMPORT），颜色标识
 
 ---
 
 ## 数据库设计
 
-数据库文件位于 `%APPDATA%\com.medicine.system\medicine_system.db`，9 张业务表 + 1 张迁移追踪表：
+数据库文件位于 `%APPDATA%\com.medicine.system\medicine_system.db`，9 张业务表 + 1 张迁移追踪表。**应用锁配置（PIN/恢复码哈希、锁定状态）与备份加密开关存于 `app_settings` 键值表**，备份文件（含每日自动备份）默认以 Windows DPAPI 加密，主数据库文件本身暂为明文（整库加密规划中）。
 
 | 表名 | 用途 |
 |------|------|
@@ -219,8 +221,8 @@ PRAGMA foreign_keys = ON;        -- 外键级联
 ```
 tauri_app/
 ├── src/                          # React 前端
-│   ├── api/tauri.ts              # Tauri invoke 封装（44 个命令）
-│   ├── components/               # EmptyState / ErrorBoundary / StatCard / TrendChart / QueryErrorAlert 等
+│   ├── api/tauri.ts              # Tauri invoke 封装（53 个命令封装）
+│   ├── components/               # EmptyState / ErrorBoundary / LockScreen / StatCard / TrendChart / QueryErrorAlert 等
 │   ├── data/                     # 处方模板 JSON
 │   ├── hooks/                    # useCrudMutations / useCsvExport / useCopyToPrescription
 │   ├── layouts/MainLayout.tsx    # 侧边栏（可折叠）+ 内容区布局
@@ -236,11 +238,12 @@ tauri_app/
 │   │   └── Settings.tsx          # 系统设置
 │   ├── services/templateService.ts # 方剂模板服务（类型守卫校验 JSON）
 │   ├── types/index.ts            # TypeScript 类型定义
-│   └── utils/                    # csv / format / print / inventory / allergy / dosage 工具
+│   └── utils/                    # csv / format / print / inventory / allergy / dosage / lockRecovery 工具
 ├── src-tauri/                    # Rust 后端
 │   ├── src/
 │   │   ├── lib.rs                # 应用入口 + 命令注册
 │   │   ├── commands.rs           # 44 个 Tauri 命令 + 单元测试（含回扣回归/SHA256/URL 白名单等）
+│   │   ├── security.rs           # 数据安全：应用锁（PBKDF2 PIN + 恢复码 + 锁定状态机）+ 备份 DPAPI 加解密
 │   │   ├── compatibility.rs      # 配伍禁忌引擎
 │   │   ├── db.rs                 # 数据库管理 + 迁移
 │   │   ├── models.rs             # 数据模型
@@ -257,7 +260,7 @@ tauri_app/
 
 ## 测试
 
-### 后端测试（85 个）
+### 后端测试（101 个）
 
 ```powershell
 cd src-tauri
@@ -273,6 +276,7 @@ cargo test --lib
 - 配伍禁忌（十八反/十九畏）
 - 数据库迁移与外键
 - 版本比较工具函数
+- 数据安全：PIN 哈希往返与规则、锁定状态机（连错锁定/成功清零）、恢复码流程、DPAPI 加解密与篡改检测、加密备份往返、还原强制清单校验（缺清单/缺校验值/校验不匹配/明文与加密往返）
 
 ### 前端测试（84 个）
 
@@ -296,7 +300,7 @@ npx eslint src     # 0 错误
 cd src-tauri
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
-cargo test --lib   # 85 个后端测试
+cargo test --lib   # 101 个后端测试
 ```
 
 ### 软著材料生成

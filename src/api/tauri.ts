@@ -24,6 +24,8 @@ import type {
   Patient,
   PatientStatistics,
   PrescriptionWithItems,
+  LockVerifyResult,
+  SecurityStatus,
   SilentUpdateResult,
   StatisticsData,
   UpdateInfo,
@@ -395,6 +397,38 @@ export async function restoreBackup(backupPath: string): Promise<void> {
 /** 删除指定备份文件及其清单 */
 export async function deleteBackup(backupPath: string): Promise<void> {
   return invoke<void>('delete_backup', { backupPath });
+}
+
+// ==================== 数据安全（应用锁） ====================
+
+/** 查询应用锁状态（启动门禁用） */
+export async function getSecurityStatus(): Promise<SecurityStatus> {
+  return invoke<SecurityStatus>('security_get_status');
+}
+
+/** 启用应用锁（设置 PIN，4~12 位数字），返回 8 位恢复码（仅此一次展示；换 PIN 返回空串） */
+export async function setupSecurityLock(pin: string): Promise<string> {
+  return invoke<string>('security_setup_lock', { pin });
+}
+
+/** 校验 PIN（解锁界面调用；对错都 resolve，看 unlocked 字段） */
+export async function verifySecurityLock(pin: string): Promise<LockVerifyResult> {
+  return invoke<LockVerifyResult>('security_verify_lock', { pin });
+}
+
+/** 通过恢复码重置应用锁（忘记 PIN 的应用内入口；错误同样计入锁定） */
+export async function recoverSecurityLock(code: string): Promise<void> {
+  return invoke<void>('security_recover_lock', { code });
+}
+
+/** 关闭应用锁（需通过当前 PIN 校验） */
+export async function disableSecurityLock(pin: string): Promise<void> {
+  return invoke<void>('security_disable_lock', { pin });
+}
+
+/** 修改应用锁 PIN（需先通过旧 PIN 校验） */
+export async function changeSecurityPin(oldPin: string, newPin: string): Promise<void> {
+  return invoke<void>('security_change_pin', { oldPin, newPin });
 }
 
 // ==================== 自动更新 ====================

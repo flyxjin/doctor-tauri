@@ -1,6 +1,6 @@
 [package]
 name = "medicine-system"
-version = "1.13.0"
+version = "1.14.0"
 description = "中药材销售管理系统"
 authors = ["medicine-system"]
 edition = "2021"
@@ -34,10 +34,22 @@ futures-util = "0.3"
 tokio = { version = "1", features = ["fs", "io-util", "rt"] }
 # 备份文件 SHA256 校验
 sha2 = "0.10"
+# 应用锁 PIN 哈希：PBKDF2-HMAC-SHA256（加盐 + 12 万轮迭代）
+pbkdf2 = { version = "0.12", features = ["hmac"] }
+hmac = "0.12"
+# 生成应用锁随机盐
+getrandom = "0.2"
 
 # 旧版（perMachine）安装残留检测：读 Windows 卸载注册表（仅 Windows 编译）
 [target.'cfg(windows)'.dependencies]
 winreg = "0.52"
+# 备份文件加密：Windows DPAPI（CryptProtectData/CryptUnprotectData），
+# 密钥由当前 Windows 账户派生，备份文件换机器/换账户无法解密
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security_Cryptography",
+    "Win32_System_Memory",
+] }
 
 # 可选：通过 tauri-plugin-sql 暴露 SQL 能力给前端（本项目后端直接使用 rusqlite，默认不启用）
 tauri-plugin-sql = { version = "2.0", features = ["sqlite"], optional = true }
