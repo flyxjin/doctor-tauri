@@ -100,6 +100,9 @@ pub struct Prescription {
     /// 煎服法/用法说明（如"水煎服，每日一剂，分早晚两次温服"）
     #[serde(default)]
     pub usage_method: String,
+    /// 复诊提醒天数（开方后 N 天应复诊；None = 不设置提醒，历史数据为 None）
+    #[serde(default)]
+    pub follow_up_days: Option<i64>,
     #[serde(default)]
     pub created_at: Option<String>,
 }
@@ -164,12 +167,15 @@ pub struct PrescriptionWithItems {
     #[serde(flatten)]
     pub prescription: Prescription,
     pub items: Vec<PrescriptionItem>,
-    /// 收款记录 id（None = 未收款）
+    /// 收款记录 id（None = 从未收款）
     #[serde(default)]
     pub payment_id: Option<i64>,
     /// 收款方式（cash/wechat/alipay/transfer/other；None = 未收款）
     #[serde(default)]
     pub payment_method: Option<String>,
+    /// 收款状态：Some("ok")=已收、Some("void")=已作废（回到待收，可重新收款）、None=未收款
+    #[serde(default)]
+    pub payment_status: Option<String>,
 }
 
 /// 库存变更历史
@@ -240,6 +246,24 @@ pub struct DashboardDailyTrend {
     pub prescription_count: i64,
 }
 
+/// 看板「今日应复诊」条目：按患者**最新一张处方**的复诊提醒口径计算
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FollowUpItem {
+    pub prescription_id: i64,
+    /// 关联患者档案 id（可能为 None，前端跳转时以处方历史为准）
+    #[serde(default)]
+    pub patient_id: Option<i64>,
+    pub patient_name: String,
+    #[serde(default)]
+    pub diagnosis: String,
+    /// 开方时设定的复诊天数
+    pub follow_up_days: i64,
+    /// 应诊日期（本地日期 YYYY-MM-DD = 开方日 + follow_up_days）
+    pub due_date: String,
+    /// 距应诊日已过天数（0 = 今天应诊，>0 = 已逾期）
+    pub overdue_days: i64,
+}
+
 /// 看板数据
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DashboardData {
@@ -255,6 +279,9 @@ pub struct DashboardData {
     pub today_revenue: f64,
     /// 近 7 天每日营收与处方数趋势
     pub daily_trend: Vec<DashboardDailyTrend>,
+    /// 今日应复诊（含逾期）的患者列表，按应诊日期升序
+    #[serde(default)]
+    pub follow_ups: Vec<FollowUpItem>,
 }
 
 /// 统计卡片
@@ -326,9 +353,14 @@ pub struct DailySettlement {
     pub date: String,
     pub received_count: i64,
     pub received_total: f64,
-    /// 当日开处方但未收款（挂账/待收）
+    /// 当日开处方但未收款（挂账/待收；已作废收款同样视为待收）
     pub pending_count: i64,
     pub pending_total: f64,
+    /// 当日作废的收款（按作废时间归日）：笔数与金额
+    #[serde(default)]
+    pub voided_count: i64,
+    #[serde(default)]
+    pub voided_total: f64,
     pub by_method: Vec<PaymentMethodSummary>,
     pub items: Vec<SettlementItem>,
 }

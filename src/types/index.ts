@@ -51,6 +51,8 @@ export interface Prescription {
   dosage_count?: number;
   /** 煎服法/用法说明（如"水煎服，每日一剂，分早晚两次温服"） */
   usage_method?: string;
+  /** 复诊提醒天数（开方后 N 天应复诊；null/undefined = 未设置，历史数据为 null） */
+  follow_up_days?: number | null;
   total_amount: number;
   created_by: string;
   created_at?: string | null;
@@ -75,10 +77,12 @@ export interface CreatePrescriptionInput extends Prescription {
 
 export interface PrescriptionWithItems extends Prescription {
   items: PrescriptionItem[];
-  /** 收款记录 id（null/undefined = 未收款） */
+  /** 收款记录 id（null/undefined = 从未收款） */
   payment_id?: number | null;
   /** 收款方式（cash/wechat/alipay/transfer/other） */
   payment_method?: string | null;
+  /** 收款状态：'ok'=已收、'void'=已作废（回到待收，可重新收款）、null/undefined=未收款 */
+  payment_status?: string | null;
 }
 
 export interface InventoryHistory {
@@ -140,6 +144,20 @@ export interface DashboardDailyTrend {
   prescription_count: number;
 }
 
+/** 看板「今日应复诊」条目：按患者最新一张处方的复诊提醒口径计算 */
+export interface FollowUpItem {
+  prescription_id: number;
+  patient_id?: number | null;
+  patient_name: string;
+  diagnosis: string;
+  /** 开方时设定的复诊天数 */
+  follow_up_days: number;
+  /** 应诊日期（本地日期 YYYY-MM-DD = 开方日 + N 天） */
+  due_date: string;
+  /** 距应诊日已过天数（0 = 今天应诊，>0 = 已逾期） */
+  overdue_days: number;
+}
+
 export interface DashboardData {
   medicine_count: number;
   prescription_count: number;
@@ -153,6 +171,8 @@ export interface DashboardData {
   today_revenue: number;
   /** 近 7 天每日营收与处方数趋势 */
   daily_trend: DashboardDailyTrend[];
+  /** 今日应复诊（含逾期）患者列表，按应诊日期升序（最紧急在前） */
+  follow_ups: FollowUpItem[];
 }
 
 export interface StatisticsSummary {
@@ -266,7 +286,6 @@ export interface BackupEntry {
 }
 
 // ==================== 数据安全（应用锁） ====================
-
 /** 应用锁状态 */
 export interface SecurityStatus {
   /** 是否已启用（已设置 PIN） */
@@ -368,6 +387,9 @@ export interface DailySettlement {
   received_total: number;
   pending_count: number;
   pending_total: number;
+  /** 当日作废的收款（按作废时间归日）：笔数与金额（冲正后仍归属其作废当日） */
+  voided_count: number;
+  voided_total: number;
   by_method: PaymentMethodSummary[];
   items: SettlementItem[];
 }

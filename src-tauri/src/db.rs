@@ -10,8 +10,9 @@ use std::sync::{Mutex, MutexGuard};
 /// `migrations/` 目录下所有 .sql 文件嵌入二进制，等价于"遍历目录"。
 /// 新增迁移时只需在此数组末尾追加一项，并保持文件名升序。
 ///
-/// 元组含义：(version, sql)，其中 version = 文件名去除 .sql 后缀
-const MIGRATIONS: &[(&str, &str)] = &[
+/// 元组含义：(version, sql)，其中 version = 文件名去除 .sql 后缀。
+/// 可见性 pub(crate)：commands/tests.rs 的防漏测试校验"目录文件全部注册"。
+pub(crate) const MIGRATIONS: &[(&str, &str)] = &[
     ("001_init", include_str!("../migrations/001_init.sql")),
     (
         "002_seed_medicines",
@@ -72,6 +73,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
     (
         "016_payments",
         include_str!("../migrations/016_payments.sql"),
+    ),
+    (
+        "017_payment_void_followup",
+        include_str!("../migrations/017_payment_void_followup.sql"),
     ),
 ];
 

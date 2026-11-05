@@ -428,20 +428,24 @@ pub fn security_get_status(state: State<'_, DbState>) -> Result<SecurityStatus, 
 /// 启用应用锁（设置 PIN）
 ///
 /// 返回 8 位恢复码（仅首次启用时生成，明文只展示这一次）；更换 PIN 返回空串。
+/// 已启用时拒绝裸设置：改 PIN 必须走 `security_change_pin`（验旧 PIN）、
+/// 关闭必须走 `security_disable_lock`——否则该命令会成为绕过校验直接换锁的后门。
 #[tauri::command]
 pub fn security_setup_lock(pin: String, state: State<'_, DbState>) -> Result<String, String> {
     let conn = state.lock()?;
-    let recovery = lock_setup(&conn, &pin)?;
+    security_setup_lock_impl(&conn, &pin)
+}
+
+/// security_setup_lock 的可测核心
+pub(crate) fn security_setup_lock_impl(conn: &Connection, pin: &str) -> Result<String, String> {
+    if lock_is_configured(conn)? {
+        return Err("应用锁已启用，请使用「修改 PIN」功能（需验证当前 PIN）".to_string());
+    }
+    let recovery = lock_setup(conn, pin)?;
     if recovery.is_empty() {
-        log_operation(&conn, "UPDATE", "security", 0, "修改应用锁 PIN")?;
+        log_operation(conn, "UPDATE", "security", 0, "修改应用锁 PIN")?;
     } else {
-        log_operation(
-            &conn,
-            "UPDATE",
-            "security",
-            0,
-            "启用应用锁（设置 PIN 门禁）",
-        )?;
+        log_operation(conn, "UPDATE", "security", 0, "启用应用锁（设置 PIN 门禁）")?;
     }
     Ok(recovery)
 }
@@ -505,11 +509,20 @@ pub fn security_change_pin(
 mod tests {
     use super::*;
 
-    /// 建一张仅含 app_settings 的内存库（锁逻辑只依赖该表）
+    /// 建一张仅含 app_settings + operation_logs 的内存库（锁逻辑依赖这两张表）
     fn test_conn() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
-            "CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT '');",
+            "CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT '');
+             CREATE TABLE operation_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                operation_type TEXT NOT NULL,
+                target_type TEXT NOT NULL,
+                target_id INTEGER NOT NULL,
+                operator TEXT DEFAULT '',
+                details TEXT DEFAULT '',
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+             );",
         )
         .unwrap();
         conn
@@ -639,6 +652,23 @@ mod tests {
             lock_remaining_lockout(&conn).unwrap() > 0,
             "恢复码连错 5 次应触发锁定"
         );
+    }
+
+    /// 已启用应用锁时，setup 命令必须拒绝裸设置（否则成为绕过旧 PIN 的换锁后门）
+    #[test]
+    fn test_setup_lock_rejects_when_already_configured() {
+        let conn = test_conn();
+        lock_setup(&conn, "111111").unwrap();
+        let err = security_setup_lock_impl(&conn, "222222").expect_err("已启用时 setup 应被拒绝");
+        assert!(err.contains("修改 PIN"), "错误信息应引导走修改 PIN: {err}");
+        // 原 PIN 不受影响
+        assert!(lock_verify(&conn, "111111").unwrap().unlocked);
+        assert!(!lock_verify(&conn, "222222").unwrap().unlocked);
+
+        // 未配置时 setup 正常启用并返回恢复码
+        let conn2 = test_conn();
+        let recovery = security_setup_lock_impl(&conn2, "333333").unwrap();
+        assert_eq!(recovery.len(), 8, "首次启用应返回 8 位恢复码");
     }
 
     #[test]

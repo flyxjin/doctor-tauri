@@ -1,4 +1,4 @@
-# 中药材销售管理系统 v1.14.0
+# 中药材销售管理系统 v1.17.0
 
 > 面向中医诊所 / 中药房的桌面端开方与销售管理软件，内置 488 味药材库、169 张经典方剂模板、十八反十九畏配伍禁忌实时预警、患者过敏史冲突检测、批次效期 FEFO 出库。
 
@@ -8,11 +8,11 @@
 
 ## 截图与特性
 
-- **首页看板**：今日营收与处方数横幅、近 7 天营收趋势、低库存预警（带「去入库」直达）、最近 5 张处方（双击跳转详情）
+- **首页看板**：今日营收与处方数横幅、**今日应复诊提醒（含逾期，开方时设定周期）**、近 7 天营收趋势、低库存预警（带「去入库」直达）、最近 5 张处方（双击跳转详情）
 - **药材管理**：488 味内置中药材（含别名、分类、药性、归经、功效、主治、用法、用量、禁忌、备注）、按分类筛选、CSV / Excel (.xlsx) 批量导入导出、详情 Drawer
-- **智能开方**：药材检索 + 169 张经典方剂一键导入 + 十八反十九畏自动预警 + **患者过敏史冲突检测** + 默认剂量从 `dosage` 字段解析 + 未保存处方切换页面拦截确认
+- **智能开方**：药材检索（**键盘 ↑↓ 选药 + Enter 加药**）+ 169 张经典方剂一键导入 + 十八反十九畏自动预警 + **患者过敏史冲突检测** + **重名患者显式提示** + 默认剂量从 `dosage` 字段解析 + **复诊提醒（N 天后应诊，看板自动汇总）** + 未保存处方切换页面拦截确认
 - **库存管理**：批次 + 效期管理、FEFO 近效期优先出库、入库/出库 Modal 带余量提示、低/零库存行背景高亮、库存变更历史 Drawer、效期预警横幅
-- **处方历史**：日期范围 + 关键字后端筛选、处方打印、删除自动按批次精确回扣库存、CSV 导出、复制到处方（复诊一键带入原方）
+- **处方历史**：日期范围 + 关键字后端筛选、处方打印、删除自动按批次精确回扣库存、**收款作废（账务冲正，原因留痕，可重新收款修正）**、**收款日结单打印（诊所抬头 + 已收/待收/作废三栏汇总）**、CSV 导出、复制到处方（复诊一键带入原方）
 - **销售统计**：5 种时间范围 + 纯 SVG 销售趋势折线图（销售额 + 处方数双线）、热销药材 TOP10、CSV 导出
 - **患者档案**：患者 CRUD + 过敏史 + 既往病史、详情 Drawer 展示历史处方 + 消费统计 + 复诊一键复制处方
 - **系统设置**：数据备份与还原（SHA256 校验）+ 每日启动自动备份（保留 14 份自动备份）+ 超期提醒、操作日志查询（类型 + 日期范围筛选）、Gitee 无感自动更新（静默下载 + 下载后 SHA256 完整性校验 + 弹窗提示安装）、帮助/关于弹窗（F1）
@@ -25,13 +25,13 @@
 
 | 层 | 技术 | 说明 |
 |----|------|------|
-| 后端 | Rust + Tauri 2.x | `#[tauri::command]` 暴露 56 个 IPC 命令 |
+| 后端 | Rust + Tauri 2.x | `#[tauri::command]` 暴露 57 个 IPC 命令 |
 | 数据库 | rusqlite (bundled SQLite) | WAL 模式 + 5 项 PRAGMA 优化，9 张业务表 |
 | 前端 | React 19 + TypeScript 严格模式 | 函数组件 + Hooks |
 | UI 库 | Ant Design 5.x | 中文 locale，路由懒加载，侧边栏可折叠 |
 | 状态 | TanStack Query 5 | 服务端状态 + 自动失效 + staleTime 分级缓存 |
 | 构建 | Vite 5 | 生产产物分包：antd / react / query / icons / date 五 vendor chunk |
-| 测试 | Vitest + cargo test | 前端 84 测试 + 后端 101 测试 |
+| 测试 | Vitest + cargo test | 前端 90 测试 + 后端 105 测试 |
 
 ---
 
@@ -39,14 +39,13 @@
 
 ### 环境要求
 
-- **Node.js** ≥ 18
+- **Node.js** ≥ 20.19（与 `package.json` 的 `engines` 一致）
 - **Rust** ≥ 1.70（推荐 stable-msvc 工具链，GNU 工具链构建可通过但测试 exe 运行报 `STATUS_ENTRYPOINT_NOT_FOUND`）
 - Windows 10/11 x64（需 WebView2 Runtime，Win11 自带）
 
 ### 开发模式
 
 ```powershell
-cd tauri_app
 npm install
 npm run tauri:dev
 ```
@@ -60,7 +59,7 @@ npm run tauri:build
 ```
 
 产物位置：
-- **NSIS 安装包**：`src-tauri/target/release/bundle/nsis/中药材销售管理系统_1.14.0_x64-setup.exe`（约 3 MB）
+- **NSIS 安装包**：`src-tauri/target/release/bundle/nsis/中药材销售管理系统_1.17.0_x64-setup.exe`（约 3 MB）
 - **便携 EXE**：`src-tauri/target/release/medicine-system.exe`（约 7 MB）
 
 > NSIS 安装包采用 `currentUser` 模式（v1.12.0 起），安装到当前用户的应用目录（**无需管理员权限**，更新全程免 UAC 弹窗），简体中文向导，支持 `/S` 静默安装参数。旧版（v1.11.0 及之前）为 `perMachine` 全机安装，升级后软件会自动检测旧版残留并引导清理。
@@ -106,6 +105,8 @@ npm run version:sync
 - **患者姓名 AutoComplete**：选中已有患者自动回填年龄/性别/过敏史
 - **过敏史冲突检测**：实时校验处方药材与患者过敏史，区分「药材名直接匹配」与「禁忌字段提及」两种命中
 - **默认剂量解析**：从 `Medicine.dosage` 字段（如"3-9g"）解析推荐起始用量取下限，无法解析时回退 10g
+- **复诊提醒**：开方时可选"N 天后复诊"，首页看板按患者最新一张处方自动汇总今日应诊/逾期名单，复诊开新方自动清除旧提醒
+- **重名患者提示**：姓名与多位档案重名时显式提示"本处方将不关联具体档案"
 - **配伍禁忌预警**：完整实现中医十八反（31 对）+ 十九畏（10 对），匹配采用「包含」策略兼容炮制前后缀（如「生甘草」匹配「甘草」）
 - **经典方剂模板**：169 张经典方（四君子汤、六味地黄丸、小柴胡汤等）一键导入，自动匹配药材
 - **处方明细库存余量**：每味药下方显示当前库存，不足时红色预警
@@ -130,6 +131,8 @@ npm run version:sync
 - 患者姓名 / 诊断关键字搜索
 - 处方详情 Drawer：药材明细表 + 总金额 + 配伍禁忌提示
 - **复制到处方**：一键复制原方到处方页，复诊时调整剂量或换药后保存为新处方（sessionStorage 跨页传输，读后即清）
+- **收款作废与冲正**：已收处方可作废收款（原因必填留痕），处方回到待收，重新收款即完成金额修正；作废记录长期保留供对账
+- **收款日结单打印**：诊所抬头 + 已收/待收/作废汇总 + 按方式小计 + 明细 + 签字栏，走系统打印对话框可另存 PDF
 - 删除处方：事务内按 `prescription_item_batches` 关联表逐批次精确回扣库存
 - 打印处方：iframe srcdoc 方案，HTML 转义防 XSS
 - 处方号列固定左侧，操作列固定右侧，横向滚动不丢列
@@ -186,7 +189,7 @@ npm run version:sync
 | `inventory_history` | 库存变更历史（入库 / 出库 / 退库 + 操作人 + 金额） |
 | `patients` | 患者档案（姓名 / 性别 / 年龄 / 过敏史 / 病史等） |
 | `operation_logs` | 操作日志（CREATE / UPDATE / DELETE / STOCK / IMPORT） |
-| `payments` | 收款记录（实收金额 / 方式 / 操作人 / 收款时间，一处方一条） |
+| `payments` | 收款记录（实收金额 / 方式 / 操作人 / 收款时间 + 作废审计字段，一处方一条） |
 | `schema_migrations` | SQL 迁移版本追踪（幂等执行） |
 
 迁移脚本位于 `src-tauri/migrations/`（16 个文件），编译期 `include_str!` 嵌入二进制，启动时自动执行未应用的迁移。
@@ -219,7 +222,7 @@ PRAGMA foreign_keys = ON;        -- 外键级联
 ## 项目结构
 
 ```
-tauri_app/
+./                               # 仓库根目录（npm 脚本与 Vite 工程在此）
 ├── src/                          # React 前端
 │   ├── api/tauri.ts              # Tauri invoke 封装（53 个命令封装）
 │   ├── components/               # EmptyState / ErrorBoundary / LockScreen / StatCard / TrendChart / QueryErrorAlert 等
@@ -238,12 +241,25 @@ tauri_app/
 │   │   └── Settings.tsx          # 系统设置
 │   ├── services/templateService.ts # 方剂模板服务（类型守卫校验 JSON）
 │   ├── types/index.ts            # TypeScript 类型定义
-│   └── utils/                    # csv / format / print / inventory / allergy / dosage / lockRecovery 工具
+│   └── utils/                    # csv / format / print / inventory / allergy / dosage /
+│                                 #   lockRecovery / settlementPrint / cacheInvalidation 工具
 ├── src-tauri/                    # Rust 后端
 │   ├── src/
-│   │   ├── lib.rs                # 应用入口 + 命令注册
-│   │   ├── commands.rs           # 44 个 Tauri 命令 + 单元测试（含回扣回归/SHA256/URL 白名单等）
-│   │   ├── security.rs           # 数据安全：应用锁（PBKDF2 PIN + 恢复码 + 锁定状态机）+ 备份 DPAPI 加解密
+│   │   ├── lib.rs                # 应用入口 + 命令注册（域全路径）
+│   │   ├── commands/             # IPC 命令层（按业务域拆分，mod.rs 共享辅助 + re-export）
+│   │   │   ├── mod.rs            #   共享辅助（log_operation/round_amount/map_*_row 等）
+│   │   │   ├── medicine.rs       #   药材 CRUD
+│   │   │   ├── inventory.rs      #   库存（批次/FEFO/盘点/调价/效期）
+│   │   │   ├── prescription.rs   #   处方（创建扣减/删除回扣/打印 HTML/配伍检查）
+│   │   │   ├── patient.rs        #   患者档案
+│   │   │   ├── settings.rs       #   应用设置 / 我的方剂 / 全新安装检测
+│   │   │   ├── payment.rs        #   收款 / 作废冲正 / 日结（半开区间）
+│   │   │   ├── stats.rs          #   看板（含今日应复诊）/ 销售统计
+│   │   │   ├── import_export.rs  #   批量导入 / CSV 导出
+│   │   │   ├── logs.rs           #   操作日志
+│   │   │   ├── backup.rs         #   备份还原命令层
+│   │   │   └── tests.rs          #   跨域集成单测（含迁移注册防漏）
+│   │   ├── security.rs           # 数据安全：应用锁（PBKDF2 PIN + 恢复码）+ 备份 DPAPI 加解密
 │   │   ├── compatibility.rs      # 配伍禁忌引擎
 │   │   ├── db.rs                 # 数据库管理 + 迁移
 │   │   ├── models.rs             # 数据模型
@@ -260,7 +276,7 @@ tauri_app/
 
 ## 测试
 
-### 后端测试（101 个）
+### 后端测试（105 个）
 
 ```powershell
 cd src-tauri
@@ -277,8 +293,10 @@ cargo test --lib
 - 数据库迁移与外键
 - 版本比较工具函数
 - 数据安全：PIN 哈希往返与规则、锁定状态机（连错锁定/成功清零）、恢复码流程、DPAPI 加解密与篡改检测、加密备份往返、还原强制清单校验（缺清单/缺校验值/校验不匹配/明文与加密往返）
+- 架构防漏：migrations/ 目录与 MIGRATIONS 数组一一对应且顺序一致
+- 数据安全补充：已启用应用锁时拒绝裸 setup（防绕过旧 PIN 换锁）
 
-### 前端测试（84 个）
+### 前端测试（90 个）
 
 ```powershell
 npm run test -- --run
@@ -291,6 +309,8 @@ npm run test -- --run
 - `utils/allergy.ts` 过敏关键词解析与冲突检测（11）
 - `utils/dosage.ts` 默认剂量解析（7）
 - `utils/inventory.ts` 库存聚合与效期状态（14）
+- `pages/` 开处方保存流程 + 库存盘点（6）
+- `mocks/` 演示模式契约测试（2）：api/tauri.ts 每个命令都有 mock 实现且无遗留
 
 ### 代码质量
 
@@ -300,7 +320,7 @@ npx eslint src     # 0 错误
 cd src-tauri
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
-cargo test --lib   # 101 个后端测试
+cargo test --lib   # 105 个后端测试
 ```
 
 ### 软著材料生成
@@ -317,7 +337,9 @@ npm run copyright
 
 ### 添加新的 Tauri 命令
 
-1. 在 [commands.rs](src-tauri/src/commands.rs) 定义：
+1. 在对应业务域文件中定义（`src-tauri/src/commands/<域>.rs`，如收款进
+   [payment.rs](src-tauri/src/commands/payment.rs)、库存进
+   [inventory.rs](src-tauri/src/commands/inventory.rs)）：
 
 ```rust
 #[tauri::command]
@@ -328,11 +350,11 @@ pub fn my_command(arg: String, state: State<'_, DbState>) -> Result<String, Stri
 }
 ```
 
-2. 在 [lib.rs](src-tauri/src/lib.rs) 注册：
+2. 在 [lib.rs](src-tauri/src/lib.rs) 以域全路径注册（tauri 命令宏按定义模块解析）：
 
 ```rust
 .invoke_handler(tauri::generate_handler![
-    commands::my_command,
+    commands::payment::my_command,
     // ...
 ])
 ```
@@ -344,9 +366,12 @@ import { invoke } from '@tauri-apps/api/core';
 const result = await invoke<string>('my_command', { arg: 'value' });
 ```
 
+4. **同步演示模式**：在 [tauriMock.ts](src/mocks/tauriMock.ts) 补同名 handler，
+   契约测试（`tauriMock.contract.test.ts`）会强制校验，遗漏时 CI 失败。
+
 ### 添加数据库迁移
 
-1. 创建 `src-tauri/migrations/010_new_feature.sql`
+1. 创建 `src-tauri/migrations/018_new_feature.sql`（文件名保持升序）
 2. 在 [db.rs](src-tauri/src/db.rs) 的 `MIGRATIONS` 数组注册：
 
 ```rust
@@ -442,6 +467,10 @@ A: `npm run dev` 后用普通浏览器打开 <http://localhost:1420> 即进入�
 
 ## License
 
-[MIT License](../LICENSE) — Copyright (c) 2026 东方本草
+[GNU AGPL-3.0](LICENSE) — Copyright (c) 2026 东方本草
 
-本项目继承根仓库的 MIT 协议，允许商用、闭源衍生，仅需保留版权声明。
+自 v1.15.0 起本项目采用 **GNU Affero 通用公共许可证 v3.0（AGPL-3.0-or-later）**：
+- 诊所/个人可**免费使用、学习和修改**本软件（含网络交互使用，见 AGPL 第 13 条）；
+- 基于**本代码的衍生版本（含二次开发的分发与线上服务）必须同样以 AGPL-3.0 开源**——防止他人闭源打包售卖；
+- 著作权人保留**双重授权**能力：需要闭源商业授权（OEM、定制集成、豁免开源义务）请联系作者单独洽谈；
+- v1.14.0 及更早历史版本按其发布时的 MIT 协议授权，不受本次变更追溯影响。

@@ -45,6 +45,7 @@ import {
   getAppSettings,
 } from '@/api/tauri';
 import { formatError } from '@/utils/formatError';
+import { invalidateStockData } from '@/utils/cacheInvalidation';
 import {
   EXPIRY_WARN_DAYS,
   aggregateInventory,
@@ -201,11 +202,8 @@ export default function InventoryPage() {
       ),
     onSuccess: (_d, vars) => {
       message.success(`${vars.form.is_in ? '入库' : '出库'}成功`);
-      queryClient.invalidateQueries({ queryKey: ['inventory'] });
-      queryClient.invalidateQueries({ queryKey: ['expiring-batches'] });
-      queryClient.invalidateQueries({ queryKey: ['dashboard'] });
-      // 历史抽屉的 30 秒 staleTime 内可能看不到刚写入的变更，主动失效
-      queryClient.invalidateQueries({ queryKey: ['inventory-history'] });
+      // 出入库改变库存总量、效期结构、变更历史与看板，集中失效库存域
+      invalidateStockData(queryClient);
       setModalOpen(false);
     },
     onError: (e: unknown) => message.error(formatError(e)),
@@ -222,10 +220,7 @@ export default function InventoryPage() {
       ),
     onSuccess: () => {
       message.success('库存调整成功');
-      queryClient.invalidateQueries({ queryKey: ['inventory'] });
-      queryClient.invalidateQueries({ queryKey: ['expiring-batches'] });
-      queryClient.invalidateQueries({ queryKey: ['dashboard'] });
-      queryClient.invalidateQueries({ queryKey: ['inventory-history'] });
+      invalidateStockData(queryClient);
       setAdjustTarget(null);
     },
     onError: (e: unknown) => message.error(formatError(e)),
@@ -237,8 +232,7 @@ export default function InventoryPage() {
       updateInventoryPrice(vars.inventoryId, vars.price),
     onSuccess: () => {
       message.success('单价已更新');
-      queryClient.invalidateQueries({ queryKey: ['inventory'] });
-      queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+      invalidateStockData(queryClient);
     },
     onError: (e: unknown) => message.error(formatError(e)),
   });
@@ -258,10 +252,8 @@ export default function InventoryPage() {
           ? `已将「${vars.category}」${affected} 个批次单价设为 ¥${vars.value.toFixed(2)}/g`
           : `已将「${vars.category}」${affected} 个批次单价调整 ${vars.value > 0 ? '+' : ''}${vars.value}%`,
       );
-      queryClient.invalidateQueries({ queryKey: ['inventory'] });
-      queryClient.invalidateQueries({ queryKey: ['dashboard'] });
-      setPriceModalOpen(false);
-    },
+      invalidateStockData(queryClient);
+      setPriceModalOpen(false);    },
     onError: (e: unknown) => message.error(formatError(e)),
   });
 

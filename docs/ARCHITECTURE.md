@@ -15,7 +15,11 @@
                                            ▼
 ┌──────────────── Rust 后端（src-tauri）────────────┐
 │ lib.rs: 插件/State 注册 + 启动流程（迁移→自动备份）│
-│ commands.rs: 39 个 #[tauri::command] IPC 接口     │
+│ commands/: 57 个 #[tauri::command] 按业务域分文件 │
+│   （medicine/inventory/prescription/patient/      │
+│    settings/payment/stats/import_export/logs/     │
+│    backup + mod.rs 共享辅助 + tests.rs）          │
+│ security.rs: 应用锁（PIN+恢复码）+ 备份 DPAPI 加密 │
 │ db.rs: SQLite 连接（Mutex 串行）+ 版本化迁移       │
 │ backup.rs: 备份核心（手动命令与每日自动共用）       │
 │ updater.rs: Gitee Release 检查/下载/校验/安装      │
@@ -30,15 +34,18 @@
 |------|------|------|
 | `src/api/tauri.ts` | **唯一** invoke 封装层，页面不得直接 import `@tauri-apps/api` | 命令名/参数 camelCase |
 | `src/main.tsx` | QueryClient 全局配置 + 浏览器演示模式安装 | 演示模式见 §4.8 |
-| `src/pages/*` | 9 个页面，antd 组件 + react-query | 单页 300~800 行 |
-| `src/hooks/*` | useCrudMutations（CRUD 失效模板）/ useCsvExport / useCopyToPrescription | |
+| `src/pages/*` | 9 个页面，antd 组件 + react-query | 单页 300~1100 行 |
+| `src/hooks/*` | useCrudMutations（CRUD 失效模板）/ useCsvExport / useCopyToPrescription | 复制 payload 含 `follow_up_days` |
+| `src/utils/cacheInvalidation.ts` | **缓存集中失效唯一入口**（处方/库存/收款三域函数） | 新增缓存键必须落入某个域前缀 |
 | `src/utils/csv.ts` | CSV 转义/解析（RFC4180 引号内换行）+ 公式注入防护 + Excel 行转换 | 前后端防护对齐 |
 | `src/utils/inventory.ts` | 库存聚合与效期状态的**唯一口径**（aggregateInventory/expiryStatus） | |
-| `src/mocks/tauriMock.ts` | 浏览器演示模式的内存数据库（拦截 invoke） | 仅 DEV 生效 |
-| `src-tauri/src/lib.rs` | 插件/命令注册 + 启动流程（建库→迁移→每日自动备份） | |
-| `src-tauri/src/commands.rs` | 全部 IPC 命令，按业务域分区（文件头有模块目录） | 待拆分，见 §6 |
-| `src-tauri/src/db.rs` | 连接 PRAGMA 调优 + `MIGRATIONS` 数组 + schema_migrations 幂等迁移 | 新迁移在此数组追加 |
-| `src-tauri/src/backup.rs` | 备份核心：checkpoint→复制→SHA256→清单；每日自动备份与保留策略 | 手动命令与启动共用 |
+| `src/utils/settlementPrint.tsx` | 收款日结单 HTML 生成与打印（诊所抬头 + 三栏汇总） | 动态内容 HTML 转义 |
+| `src/mocks/tauriMock.ts` | 浏览器演示模式的内存数据库（拦截 invoke） | 仅 DEV 生效；契约测试兜底覆盖面 |
+| `src-tauri/src/lib.rs` | 插件/命令注册（域全路径）+ 启动流程（建库→迁移→每日自动备份） | |
+| `src-tauri/src/commands/` | 全部 IPC 命令，按业务域分文件；`mod.rs` 持共享辅助并 re-export，`tests.rs` 跨域单测 | v1.16.0 拆分，新增命令进对应域文件 |
+| `src-tauri/src/security.rs` | 应用锁（PBKDF2 PIN + 8 位恢复码 + 锁定状态机）+ 备份 DPAPI 加解密 | 配置存 `app_settings` KV |
+| `src-tauri/src/db.rs` | 连接 PRAGMA 调优 + `MIGRATIONS` 数组 + schema_migrations 幂等迁移 | 新迁移在此数组追加（防漏有测试） |
+| `src-tauri/src/backup.rs` | 备份核心：checkpoint→复制→SHA256→（DPAPI 加密）→清单；每日自动备份与保留策略 | 手动命令与启动共用 |
 | `src-tauri/src/updater.rs` | 更新链路：Gitee API → 版本比较 → 下载（URL 白名单）→ SHA256 → 安装（路径校验） | |
 | `src-tauri/migrations/*.sql` | 编译期 `include_str!` 嵌入，文件名升序执行 | 命名 `NNN_描述.sql` |
 
@@ -69,36 +76,53 @@
 
 ### 3.5 数据库迁移
 - 新增迁移：写 `migrations/NNN_描述.sql` → 在 `db.rs` 的 `MIGRATIONS` 数组按序注册（`include_str!` 编译期嵌入）；
+  **忘注册会被测试 `test_all_migration_files_are_registered` 拦下**（目录与数组一一对应 + 顺序一致）；
 - 幂等：`schema_migrations` 记录已应用版本；每个迁移文件在 `unchecked_transaction` 内执行；恢复旧备份后会自动补跑迁移（`restore_backup` 内）；
-- 当前 16 个迁移（001 ~ 016）：016 为收款表 `payments`（一处方一条，`prescription_id` UNIQUE），删除处方时先物理删该行。
+- 当前 17 个迁移（001 ~ 017）：016 为收款表 `payments`（一处方一条，`prescription_id` UNIQUE）；
+  017 为收款作废审计字段（`status`/`voided_at`/`voided_by`/`void_reason`）+ 处方复诊提醒
+  `prescriptions.follow_up_days`。
 
-### 3.6 备份体系
+### 3.6 备份体系（v1.14.0 起默认加密）
 - 手动：`create_backup` 命令；自动：每日首次启动若当天无备份则静默创建 `medicine_system_auto_*`；
 - 仅自动备份参与保留策略（14 份），手动备份永不清理；
-- 每份备份附 SHA256 清单（`.json`），还原前校验；
-- **还原顺序（v1.13.0 修复）**：`restore_backup` → 还原前自动备份 `medicine_system_pre_restore_<时间戳>` → 复制为 `*.db.restoring` 并校验 SHA256 → `DbState::replace_with_file`：持锁把旧连接替换为内存库以**真正释放 Windows 文件句柄** → 删 `-wal`/`-shm` → rename 覆盖 → 重开连接 → 补跑迁移。旧实现在连接仍打开时就 rename，Windows 下必报 `os error 5`（回归测试 `test_replace_with_file_while_connection_open`）。
+- **备份文件默认 DPAPI 加密**（`security.rs::dpapi_protect`，密钥绑定当前 Windows 账户，跨机器无法解密），
+  可经 `app_settings: backup_encrypted` 关闭；清单 `.json` 记录 `encrypted` 标记与**明文** SHA256；
+- 还原**强制**要求清单存在且含校验值，缺任一拒绝还原（`restore_backup_impl`）；加密备份先解密再按明文 SHA256 校验；
+- **还原顺序（v1.13.0 修复）**：`restore_backup` → 还原前自动备份 `medicine_system_pre_restore_<时间戳>` → 解密（如加密）写入 `*.db.restoring` 并校验 → `DbState::replace_with_file`：持锁把旧连接替换为内存库以**真正释放 Windows 文件句柄** → 删 `-wal`/`-shm` → rename 覆盖 → 重开连接 → 补跑迁移。旧实现在连接仍打开时就 rename，Windows 下必报 `os error 5`（回归测试 `test_replace_with_file_while_connection_open`）。
 
-### 3.7 自动更新链路（updater.rs）
+### 3.7 数据安全（security.rs）
+- **应用锁**：PIN（4~12 位数字）经 PBKDF2-HMAC-SHA256（16 字节随机盐 + 12 万轮）存 `app_settings`，
+  不存明文；连续错 5 次锁定 300 秒，锁定截止时间持久化（重启不可绕过）；
+- 8 位恢复码仅启用时明文展示一次（同样只存哈希），是忘记 PIN 的唯一应用内重置入口，
+  错误尝试与 PIN 共用计数；`security_setup_lock` 在已启用时会**拒绝裸设置**（改 PIN 必须验旧 PIN）；
+- 前端 `SecurityGate`（App.tsx）在 PIN 校验通过前不挂载路由，锁定期间零数据查询（fail-closed）；
+- **备份加密**：Windows DPAPI（`CryptProtectData`），加密失败即中止备份（不留明文副本）。
+
+### 3.8 自动更新链路（updater.rs）
 `check_for_update`（Gitee API，解析 .exe 资产与 .sha256 侧车）→ `is_newer_version`（语义化分段补齐比较）→ `download_update`（**URL 白名单 gitee.com** + 大小校验 + SHA256 校验）→ `install_update`（**路径必须 canonicalize 在 downloads/ 内**）。三层校验是纵深防御：即使 renderer 被注入也无法借 IPC 拉取/执行任意程序。Release 侧由 `.github/workflows/release.yml` 产出 `.sha256` 侧车并可选签名。
 
-### 3.8 浏览器演示模式
-`main.tsx`：`import.meta.env.DEV && !('__TAURI_INTERNALS__' in window)` 时动态加载 `src/mocks/tauriMock.ts`，用内存数据库拦截全部 invoke。Tauri 窗口内永不生效；用于 UI 开发与演示。
+### 3.9 浏览器演示模式
+`main.tsx`：`import.meta.env.DEV && !('__TAURI_INTERNALS__' in window)` 时动态加载 `src/mocks/tauriMock.ts`，用内存数据库拦截全部 invoke。Tauri 窗口内永不生效；用于 UI 开发与演示。mock 与后端为双实现，**命令覆盖面**由契约测试 `tauriMock.contract.test.ts` 兜底（api 每个命令必须有 mock 实现、且无遗留死命令）。
 
-### 3.9 前端缓存失效约定
+### 3.10 前端缓存失效约定
 - 全局**不设** `placeholderData`；仅三个搜索列表页（History/MedicineList/Patients）显式 `keepPreviousData`；
-- mutation 后需显式失效关联缓存，注意 **`['prescriptions']` 前缀匹配不到 `['patient-prescriptions', …]`**（历史踩坑，现两处方 mutation 已补齐全量失效）；
+- mutation 后**必须**调用 `utils/cacheInvalidation.ts` 的域失效函数
+  （`invalidatePrescriptionData` / `invalidateStockData` / `invalidatePaymentData`），
+  **禁止**在页面手写失效清单——`['prescriptions']` 前缀匹配不到 `['patient-prescriptions', …]`
+  的坑历史上踩过两次，集中化后新增缓存键只需在 cacheInvalidation.ts 落域；
 - 库存聚合口径唯一来源是 `utils/inventory.ts` 的 `aggregateInventory`，勿在页面重写。
 
 ## 4. 测试地图
 
-| 层 | 位置 | 数量 | 覆盖 |
-|----|------|------|------|
-| 后端 | `commands.rs` 内 `mod tests` | 37 | FEFO 顺序/跨批回扣/双重回扣回归/删除回退/导入规则/求和校验/URL 白名单/日期校验/本地业务日期/收款校验/CSV 注入 |
-| 后端 | `compatibility.rs` | 26 | 旧库识别与兼容迁移（缺失表/列/索引的补齐与幂等） |
-| 后端 | `backup.rs` / `db.rs` / `updater.rs` | 3 + 9 + 10 | 备份往返与保留策略 / 迁移幂等与还原替换 / 版本比较与 SHA256 解析 |
-| 前端 | `src/**/*.test.ts` | 84 | CSV 往返（引号内换行/注入防护）/ 剂量解析 / 过敏匹配 / 库存聚合 / 模板服务 / 打印模板 |
+| 层 | 位置 | 覆盖 |
+|----|------|------|
+| 后端 | `commands/tests.rs` | FEFO 顺序/跨批回扣/双重回扣回归/删除回退/导入规则/求和校验/URL 白名单/日期校验/本地业务日期/收款校验与作废冲正/复诊提醒口径/CSV 注入/还原强制校验（缺清单/缺校验值/不匹配/明文与加密往返）/迁移注册防漏 |
+| 后端 | `security.rs` | PIN 哈希往返与规则、锁定状态机、恢复码流程、setup 防绕过、DPAPI 加解密与篡改 |
+| 后端 | `backup.rs` / `db.rs` | 备份往返（含加密）、保留策略 / 迁移幂等、外键、还原替换 |
+| 后端 | `updater.rs` / `compatibility.rs` | 版本比较与 SHA256 解析 / 十八反十九畏矩阵 |
+| 前端 | `src/**/*.test.ts(x)` 共 86 个 | CSV 往返（引号内换行/注入防护）/ 剂量解析 / 过敏匹配 / 库存聚合 / 模板服务 / 开方保存流程 / 盘点 / **演示模式契约** |
 
-运行：`npm test`（vitest）、`cargo test --lib`；门禁：CI 同时跑 `tsc` / `eslint` / `cargo clippy -D warnings` / `cargo fmt --check`。
+后端合计 104、前端合计 86。运行：`npm test`（vitest）、`cargo test --lib`；门禁：CI 同时跑 `tsc` / `eslint` / `cargo clippy -D warnings` / `cargo fmt --check`。
 
 ## 5. 代码约定
 
@@ -107,25 +131,14 @@
 - 版本号 SSOT 是 `package.json`，改后跑 `npm run version:sync`；
 - 提交信息用中文 conventional 风格（feat/fix/chore/docs + 中文摘要）。
 
-## 6. 待办重构：commands.rs 按域拆分（预案）
+## 6. commands.rs 拆分 ✅（已完成，v1.16.0）
 
-`commands.rs` 约 3,900 行为最大可维护性债务，已按域分区并在文件头维护目录。拆分预案（执行时编译器驱动即可）：
-
-| 目标模块 | 内容（现 commands.rs 行号段） |
-|----------|------------------------------|
-| `commands/mod.rs` | 共享辅助：log_operation、validate_ymd、parse_f64_or、html_escape、compute_file_sha256、round_amount、map_*_row 行映射；`mod` 声明与 `pub use` 再导出（lib.rs 路径不变） |
-| `commands/medicine.rs` | 药材 CRUD（L44-261）+ check_compatibility 薄封装 |
-| `commands/inventory.rs` | 库存命令 + BatchDeduction + select_batches_fefo（L263-739） |
-| `commands/prescription.rs` | 处方命令 + 批次回扣辅助族（L741-1230） |
-| `commands/patient.rs` | 患者命令（L1232-1443） |
-| `commands/stats.rs` | 看板与统计（L1445-1672） |
-| `commands/import_export.rs` | 批量导入/导出/模板/保存下载（L1686-2067，含 sanitize_csv_formula） |
-| `commands/logs.rs` | 操作日志查询（L2069-2137） |
-| `commands/system.rs` | 备份四命令（compute_file_sha256 留 mod.rs） |
-| `commands/tests.rs` | 现有 `mod tests` 原样迁移（`use super::*`），依赖 mod.rs 的 `pub(crate)` 再导出 |
-
-执行要点：①纯搬移不改逻辑；②域内私有辅助改 `pub(crate)`；③`lib.rs` 因再导出无需改动；④每步 `cargo test --lib` 驱动。注意本仓库 Mimosa 钩子禁止经 Bash 写源码，需用 Write/Edit 工具搬运。
+原预案（commands.rs 按业务域拆为 commands/ 目录）已于 v1.16.0 执行：机械搬移不改函数体，
+`mod.rs` 持共享辅助并以 `pub(crate) use` re-export，lib.rs 以域全路径注册
+（tauri 命令宏按定义模块解析）。现行布局见 §1/§2；后续技术债挂起项
+（金额整数分、服务端分页、前端大版本升级轨道）统一记录在 [ROADMAP](ROADMAP.md)
+「技术债与升级轨道」。
 
 ---
 
-*最后更新：2026-09-27（对应 V1.4.0，后端 79 + 前端 79 测试）*
+*最后更新：2026-10-30（对应 V1.17.0，后端 104 + 前端 86 测试）*

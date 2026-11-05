@@ -2,6 +2,141 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/) 规范。
 
+## [1.17.0] - 2026-10-30 — 全面复审：修真 bug + 收紧安全面 + 清理文档腐化与遗留脚本
+
+### 修复（重要）
+
+- **「复制到处方」丢失复诊提醒** — 复制 payload 缺 `follow_up_days`：复诊主动线
+  （首页应诊列表 → 查看处方 → 复制到处方）恰恰最需要带上提醒设置，丢失会让看板
+  「今日应复诊」在复诊后静默消失。现 hook 写入、开方页消费端均携带该字段
+  （开方页"最近 3 张一键载入"路径此前已正确，本次补齐复制路径）。
+- **应用锁 setup 可绕过旧 PIN 换锁** — `security_setup_lock` 此前对已启用的锁也能直接
+  重设 PIN（无需旧 PIN），构成绕过校验的后门。现已启用时拒绝并引导走「修改 PIN」
+  （强制验旧）；演示模式同步语义；新增防绕过回归测试。
+
+### 安全加固
+
+- **CSP img-src 收紧** — 移除任意 `https:` 图片源（应用无远程图片需求），
+  收敛为 `'self' data: asset: http://asset.localhost`；`connect-src` 保持仅 gitee.com
+  （更新器专用，且下载在 Rust 侧执行）。
+
+### 遗留清理（第一轮分析即标记、本轮执行完毕）
+
+- **install.bat / uninstall.bat 重写为免管理员路线** — 原脚本仍是 v1.11.0 时代的
+  perMachine 方案（要管理员、装 `%ProgramFiles%`、写 HKLM），与 v1.12.0 起的
+  currentUser 策略矛盾。现安装到 `%LOCALAPPDATA%\中药材销售管理系统`、写 HKCU
+  卸载入口（UninstallString 指向同目录 uninstall.bat），文件被占用时给出明确提示；
+  卸载保留业务数据并提示旧版（HKLM）残留走系统面板清理。`distrib/` 副本同步。
+- **删除过时的 `使用说明.md`** — 停留在 v0.3.0 且面向开发者，与
+  `docs/用户操作手册.md`（终端用户）长期并存易混淆；开发内容已由
+  README 与 `docs/ARCHITECTURE.md` 覆盖。
+
+### 文档保鲜
+
+- **ARCHITECTURE.md 适配拆分后结构** — 架构图与目录表改指 `commands/` 十域布局、
+  补 security.rs 与 cacheInvalidation/settlementPrint；新增 §3.7 数据安全（应用锁 +
+  备份加密机制）；迁移数 16 → 17；测试地图刷新（后端 105 / 前端 90）；
+  §6 拆分预案标记为已完成并指向 ROADMAP 挂起项。
+- **软著申请指南刷新** — 登记版本 V1.16.0、源程序量 25544 行 / 81 文件、手册 25 页；
+  著作权人待决事项落定（仓库署名统一「东方本草」，申请表按登记要求填自然人姓名）；
+  更正"未提交文件不进材料"的旧说明（生成器 v1.16.0 起按文件系统扫描）。
+- **README 修正四处过时** — 开发模式 `cd tauri_app`（目录已不存在）、Node ≥ 18
+  （实际 engines ≥ 20.19）、项目结构树根目录名、「添加新的 Tauri 命令」仍指向
+  commands.rs（现为 commands/<域>.rs + 域全路径注册 + mock 同步提醒）。
+
+### 测试补强
+
+- **cacheInvalidation 契约测试（4 个）** — 锁定三个域失效函数必须覆盖的键前缀
+  （处方域含 `patient-*` 派生键、收款域不含库存键等），防未来改动再漏键。
+- 后端 `security_setup_lock_impl` 防绕过回归测试。
+
+### 验证
+
+- `cargo test --lib`：105 passed / 0 failed；`cargo clippy -D warnings`、`cargo fmt --check`：通过；
+- `npx tsc --noEmit`：0 error；`npx eslint src`：0 error；
+- `npx vitest run`：10 个测试文件 90 passed。
+
+## [1.16.0] - 2026-10-30 — 技术架构债清理 + 工具链保鲜（无用户可见行为变化）
+
+### 架构重构
+
+- **commands.rs 单体拆分（执行既定预案）** — 5400+ 行、57 个 IPC 命令按业务域拆为
+  `src-tauri/src/commands/` 目录：`medicine` / `inventory` / `prescription` / `patient` /
+  `settings` / `payment` / `stats` / `import_export` / `logs` / `backup` 十个域文件 +
+  共享辅助与行映射留在 `mod.rs` + 跨域单测独立 `tests.rs`。机械搬移不改任何函数体；
+  `lib.rs` 的 `generate_handler` 改为域全路径（`commands::payment::void_payment`，
+  tauri 命令宏按定义模块解析），共享符号经 `pub(crate) use` re-export 保持
+  `crate::commands::*` 路径稳定（security.rs / updater.rs / backup.rs 引用无需改动）。
+- **迁移注册防漏** — 新增测试校验 `migrations/` 目录下 `.sql` 文件与 `db.rs` 的
+  `MIGRATIONS` 数组**一一对应且顺序一致**：此前新增迁移忘记注册会静默不生效
+  （用户库永远升不上来），现在 CI 直接失败。
+- **日结边界统一半开区间** — 收款日结从 `paid_at <= '当日 23:59:59'` 闭区间改为
+  `[当日 00:00, 次日 00:00)` 半开区间（作废汇总同步），与项目其余时间筛选口径一致；
+  23:59:59.5 收的款不再被漏进次日。
+- **前端缓存失效集中化** — 新增 `src/utils/cacheInvalidation.ts`：按业务域提供
+  `invalidatePrescriptionData` / `invalidateStockData` / `invalidatePaymentData`，
+  替换开方/历史/库存三页共 6 处手写失效清单（`['prescriptions']` 前缀匹配不到
+  `['patient-prescriptions']` 的坑已实际踩过两次）。顺带补上此前遗漏的
+  `patient-recent`（复诊"最近处方"）失效。
+- **演示模式契约测试** — 新增 `tauriMock.contract.test.ts`：静态扫描 `api/tauri.ts`
+  全部 invoke 命令名，断言 mock 逐个有实现且无遗留死命令——mock 与 Rust 后端
+  双实现的"覆盖面漂移"（演示模式报未知命令）由测试兜底。
+
+### 工具链保鲜
+
+- **npm 小版本全部升到 semver 上限**：react/react-dom 19.3.1、@tauri-apps/api+cli 2.12.4、
+  @tanstack/react-query 5.105、vite 7.3.7、vitest 4.1.12、typescript-eslint 8.72.1、
+  dayjs / pinyin-pro / read-excel-file / user-event 等。
+- **Rust 依赖锁文件整体刷新**（cargo update），104 个后端测试全量回归通过。
+- **软著材料生成器适配 commands/ 目录** — `copyright-package.mjs` 改为文件系统扫描源码
+  （不再依赖 git ls-files，未提交的新文件同样进鉴别材料），排序前段指向
+  `src-tauri/src/commands/`，当前源程序量 25544 行 / 81 文件。
+- **大版本升级轨道立项（不在本版实施）**：antd 6（含 icons 6，移除 React 19 兼容补丁）、
+  react-router 7、vite 8、eslint 10、typescript 7、@types/node 26——详见
+  `docs/ROADMAP.md`「技术债与升级轨道」，一次一个专项 + 全量回归，不与功能混版。
+
+### 挂起项（写入 ROADMAP，防遗忘）
+
+- 金额 f64 → 整数分（与下一个涉及金额的业务迁移合并做）；患者/库存服务端分页
+  （数据量到数千条再做）；mock 行为级对账（覆盖面已有契约测试兜底）。
+
+### 验证
+
+- `cargo test --lib`：104 passed / 0 failed（新增迁移防漏测试；拆分后全量等价回归）；
+- `cargo clippy --all-targets -- -D warnings`、`cargo fmt --check`：通过；
+- `npx tsc --noEmit`：0 error；`npx eslint src`：0 error；
+- `npx vitest run`：9 个测试文件 86 passed（新增 2 个 mock 契约测试）。
+
+## [1.15.0] - 2026-10-30 — 业务闭环：收款作废/冲正 + 复诊提醒 + 日结打印；协议更换 AGPL-3.0
+
+### 新增
+
+- **收款作废（账务冲正）** — 新增 `void_payment` 命令与迁移 017（payments 追加 `status`/`voided_at`/`voided_by`/`void_reason`）。处方历史页对已收处方可「作废收款」（原因必填，强制留痕）：作废后处方回到**待收**，可重新收款修正金额（视为冲正，恢复有效并刷新收款时间）；作废留痕**刻意保留**——日结按作废日单列「作废 N 笔 · ¥X」，对账差异先查作废。收款列新增「已作废」红色标识。
+- **复诊提醒（差异化功能）** — 开方时可选「N 天后复诊」（3/7/10/14/21/30/60/90，缺省不提醒），存入 `prescriptions.follow_up_days`；首页看板新增**「今日应复诊」卡片**（含逾期天数红色标签），口径为**每位患者最新一张处方**——复诊后开新方自动替换/清除旧提醒，无需手动"标记完成"。「查看处方」直达历史页详情（可一键复制到处方）。
+- **日结单打印** — 日结弹窗新增「打印日结单」：诊所抬头 + 已收/待收/作废三栏汇总 + 按方式小计 + 收款明细 + 制单/复核签字栏，走系统打印对话框（可另存 PDF）；患者姓名等动态内容经 HTML 转义防 XSS（`utils/settlementPrint.tsx`）。
+- **开方键盘选药** — 药材搜索框支持 **↑/↓ 移动高亮 + Enter 加入处方**（鼠标悬停同步高亮、高亮项自动滚入视野）；中文输入法组词状态的 Enter 不触发选药（isComposing 拦截）。
+- **重名患者显式提示** — 患者姓名与多位档案重名时，开方页在姓名下方黄字提示"已有 N 位同名患者，本处方将不关联具体档案"——把此前的静默降级显式化，避免"以为关联了档案"的错觉。
+
+### 修复（重要）
+
+- **作废收款被误判为已收** — 「待收」判定（日结/列表）此前只看是否存在收款记录，收款作废后处方仍显示已收、日结也不减收入；现统一按 `status='ok'` 判定（`NOT EXISTS ... AND status='ok'`），日结已收明细排除作废记录。
+- **键盘选药在测试环境崩溃** — jsdom 未实现 `Element.prototype.scrollIntoView`，新增全局垫片（`src/test/setup.ts`）。
+
+### 协议变更
+
+- **MIT → GNU AGPL-3.0-or-later**（自本版本起）：诊所/个人仍可免费使用与修改；衍生版本（含二开分发与线上服务）必须同样以 AGPL-3.0 开源，防止闭源打包售卖；著作权人保留双重授权能力（商业闭源授权单独洽谈）。v1.14.0 及更早历史版本按其发布时的 MIT 协议授权，不受追溯影响。`LICENSE`（含统一著作权署名"东方本草"）、README、`package.json`、`Cargo.toml`、用户手册同步更新。
+
+### 文档
+
+- **用户操作手册 V1.15.0** — 9.4 收款作废与冲正、7.8 复诊提醒、9.5 日结单打印、FAQ 更新，附录 B/C/D 同步。
+
+### 验证
+
+- `cargo test --lib`：103 passed / 0 failed（新增收款作废全流程、复诊提醒口径 2 个回归测试）；
+- `cargo clippy --all-targets -- -D warnings`、`cargo fmt --check`：通过；
+- `npx tsc --noEmit`：0 error；`npx eslint src`：0 error；
+- `npx vitest run`：8 个测试文件 84 passed。
+
 ## [1.14.0] - 2026-10-30 — 数据安全与合规：启动应用锁 + 备份加密 + 还原校验收紧
 
 ### 新增

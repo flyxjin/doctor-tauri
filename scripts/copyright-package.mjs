@@ -17,7 +17,7 @@
 // 说明：申请表"开发的软件程序量"按总行数（含空行注释）填写即可；本脚本同时给出
 //       非空非注释口径，按需取用。
 
-import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { execSync } from 'node:child_process';
 
@@ -42,10 +42,11 @@ const PAGES_TAIL = 30;
 // 源文件清单：git 跟踪的文件按扩展名过滤，保证与仓库实际内容一致；
 // 排除锁文件/生成物/测试/构建配置。
 // 排序策略（决定"前 30 页 / 后 30 页"看到什么，务必让两端都是核心业务代码）：
-// 前段 = 后端核心 commands.rs（约 100 页）；尾段 = src/utils + src/types + src/theme
+// 前段 = 后端核心命令层 commands/（约 100 页）；尾段 = src/utils + src/types + src/theme
 // （库存聚合、过敏匹配、CSV、打印等业务逻辑）。样式表与种子 SQL 排在中段，不占提交页。
 const ORDER = [
-  'src-tauri/src/commands.rs',
+  'src-tauri/src/commands/',
+  'src-tauri/src/security.rs',
   'src-tauri/src/db.rs',
   'src-tauri/src/backup.rs',
   'src-tauri/src/models.rs',
@@ -89,11 +90,28 @@ const EXCLUDE_PATTERNS = [
 ];
 
 function trackedFiles() {
-  const out = execSync('git ls-files', { cwd: ROOT, encoding: 'utf8' })
-    .split('\n')
-    .map((s) => s.trim())
-    .filter(Boolean);
-  // 只保留源代码扩展名；锁文件/配置 JSON/类型声明不进鉴别材料
+  // 文件系统扫描（而非 git ls-files）：未提交的新文件同样要进鉴别材料——
+  // 软著材料应反映工作区真实源码，不依赖"先提交再生成"的操作顺序。
+  // 扫描范围限定源码目录，EXCLUDE/扩展名白名单继续过滤测试与配置。
+  const WALK_ROOTS = ['src', 'src-tauri/src', 'src-tauri/migrations', 'src-tauri/build.rs'];
+  const SKIP_DIRS = new Set(['target', 'node_modules', 'gen', '.mimosa']);
+  const out = [];
+  const walk = (rel) => {
+    const stat = statSync(join(ROOT, rel));
+    if (stat.isFile()) {
+      out.push(rel.replace(/\\/g, '/'));
+      return;
+    }
+    for (const entry of readdirSync(join(ROOT, rel), { withFileTypes: true })) {
+      if (entry.isDirectory()) {
+        if (SKIP_DIRS.has(entry.name) || entry.name.startsWith('.')) continue;
+        walk(`${rel}/${entry.name}`);
+      } else {
+        out.push(`${rel}/${entry.name}`.replace(/\\/g, '/'));
+      }
+    }
+  };
+  for (const root of WALK_ROOTS) walk(root);
   return out.filter(
     (f) =>
       !EXCLUDE.includes(f) &&

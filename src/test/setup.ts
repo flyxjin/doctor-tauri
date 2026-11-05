@@ -38,4 +38,8 @@ if (typeof window !== 'undefined') {
   if (!Element.prototype.scrollTo) {
     Element.prototype.scrollTo = () => {};
   }
+  // 开方页键盘选药的"高亮项滚入视野"依赖 scrollIntoView，jsdom 未实现
+  if (!Element.prototype.scrollIntoView) {
+    Element.prototype.scrollIntoView = () => {};
+  }
 }

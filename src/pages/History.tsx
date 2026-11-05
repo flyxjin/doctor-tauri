@@ -23,16 +23,20 @@ import {
   Typography,
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
-import { CopyOutlined, DeleteOutlined, EyeOutlined, ExportOutlined, FilePdfOutlined, PrinterOutlined, WalletOutlined } from '@ant-design/icons';
+import { CopyOutlined, DeleteOutlined, EyeOutlined, ExportOutlined, FilePdfOutlined, PrinterOutlined, StopOutlined, WalletOutlined } from '@ant-design/icons';
 import dayjs, { type Dayjs } from 'dayjs';
 import {
   deletePrescription,
   generatePrescriptionHtml,
+  getAppSettings,
   getDailySettlement,
   listPrescriptions,
   recordPayment,
+  voidPayment,
 } from '@/api/tauri';
 import { exportHtmlAsPdf, printHtmlInIframe } from '@/utils/print';
+import { clinicHeaderFromSettings, printSettlement } from '@/utils/settlementPrint';
+import { invalidatePaymentData, invalidatePrescriptionData } from '@/utils/cacheInvalidation';
 import { useCopyToPrescription } from '@/hooks/useCopyToPrescription';
 import { useCsvExport } from '@/hooks/useCsvExport';
 import type { DailySettlement, PrescriptionItem, PrescriptionWithItems, SettlementItem } from '@/types';
@@ -91,16 +95,50 @@ export default function HistoryPage() {
       recordPayment(vars.id, vars.amount, payMethod, payOperator.trim() || undefined, payNotes.trim() || undefined),
     onSuccess: (_id, vars) => {
       message.success(`已收款 ¥${vars.amount.toFixed(2)}（${paymentLabel(payMethod)}）`);
-      queryClient.invalidateQueries({ queryKey: ['prescriptions'] });
-      queryClient.invalidateQueries({ queryKey: ['patient-prescriptions'] });
-      // 收款会影响日结、看板“今日营收”与统计页口径，须一并失效
-      queryClient.invalidateQueries({ queryKey: ['daily-settlement'] });
-      queryClient.invalidateQueries({ queryKey: ['dashboard'] });
-      queryClient.invalidateQueries({ queryKey: ['statistics'] });
+      invalidatePaymentRelated();
       setPayTarget(null);
     },
     onError: (e: unknown) => message.error(formatError(e)),
   });
+
+  // 作废收款（账务冲正）：保留记录标记作废，处方回到待收，可重新收款
+  const [voidTarget, setVoidTarget] = useState<PrescriptionWithItems | null>(null);
+  const [voidReason, setVoidReason] = useState('');
+  const [voidOperator, setVoidOperator] = useState('');
+  const voidMutation = useMutation({
+    mutationFn: (vars: { id: number; reason: string; operator?: string }) =>
+      voidPayment(vars.id, vars.reason, vars.operator),
+    onSuccess: () => {
+      message.success('收款已作废，处方回到待收；如需修正金额请重新收款');
+      invalidatePaymentRelated();
+      setVoidTarget(null);
+      setVoidReason('');
+    },
+    onError: (e: unknown) => message.error(formatError(e)),
+  });
+
+  // 收款/作废统一走集中失效：收款影响处方状态、患者统计、日结、看板与统计口径
+  const invalidatePaymentRelated = () => invalidatePaymentData(queryClient);
+
+  // 打印抬头（诊所信息）：与处方打印共用 ['app-settings'] 缓存
+  const { data: appSettings } = useQuery({
+    queryKey: ['app-settings'],
+    queryFn: getAppSettings,
+    staleTime: 5 * 60 * 1000,
+  });
+  const [printingSettlement, setPrintingSettlement] = useState(false);
+  const handlePrintSettlement = async () => {
+    if (!settlement) return;
+    setPrintingSettlement(true);
+    try {
+      await printSettlement(settlement, clinicHeaderFromSettings(appSettings));
+      message.success('已发送至打印预览（可另存为 PDF）');
+    } catch (e) {
+      message.error(formatError(e));
+    } finally {
+      setPrintingSettlement(false);
+    }
+  };
 
   // 收款日结：按日期汇总收款方式小计与明细
   const [settleOpen, setSettleOpen] = useState(false);
@@ -153,15 +191,8 @@ export default function HistoryPage() {
     mutationFn: deletePrescription,
     onSuccess: () => {
       message.success('处方已删除（库存已回扣）');
-      queryClient.invalidateQueries({ queryKey: ['prescriptions'] });
-      queryClient.invalidateQueries({ queryKey: ['dashboard'] });
-      queryClient.invalidateQueries({ queryKey: ['inventory'] });
-      // 删除处方会回扣库存并影响统计与患者视图；注意 ['prescriptions'] 前缀
-      // 匹配不到 ['patient-prescriptions', ...] / ['patient-statistics', ...]
-      queryClient.invalidateQueries({ queryKey: ['statistics'] });
-      queryClient.invalidateQueries({ queryKey: ['expiring-batches'] });
-      queryClient.invalidateQueries({ queryKey: ['patient-prescriptions'] });
-      queryClient.invalidateQueries({ queryKey: ['patient-statistics'] });
+      // 删除处方 = 处方结构变化 + 批次回扣库存，集中失效处方域与库存域
+      invalidatePrescriptionData(queryClient);
       setDetail(null);
     },
     onError: (e: unknown) => message.error(formatError(e)),
@@ -285,17 +316,30 @@ export default function HistoryPage() {
     {
       title: '收款',
       key: 'payment',
-      width: 80,
-      render: (_v: unknown, r: PrescriptionWithItems) =>
-        r.payment_id ? (
-          <Tag color="green" style={{ borderRadius: 4 }}>
-            {paymentLabel(r.payment_method)}
-          </Tag>
-        ) : (
+      width: 90,
+      render: (_v: unknown, r: PrescriptionWithItems) => {
+        if (r.payment_id && r.payment_status === 'void') {
+          return (
+            <Tooltip title="收款已作废，处方回到待收；可重新收款冲正">
+              <Tag color="red" style={{ borderRadius: 4 }}>
+                已作废
+              </Tag>
+            </Tooltip>
+          );
+        }
+        if (r.payment_id) {
+          return (
+            <Tag color="green" style={{ borderRadius: 4 }}>
+              {paymentLabel(r.payment_method)}
+            </Tag>
+          );
+        }
+        return (
           <Tag color="orange" style={{ borderRadius: 4 }}>
             未收
           </Tag>
-        ),
+        );
+      },
     },
     ...(showXxl
       ? [{ title: '开方人', dataIndex: 'created_by', key: 'created_by', width: 90 }]
@@ -311,7 +355,7 @@ export default function HistoryPage() {
     {
       title: '操作',
       key: 'action',
-      width: 160,
+      width: 190,
       fixed: 'right',
       render: (_v, record) => (
         <Space size={2}>
@@ -323,8 +367,8 @@ export default function HistoryPage() {
               onClick={() => setDetail(record)}
             />
           </Tooltip>
-          {!record.payment_id && (
-            <Tooltip title="收款">
+          {(!record.payment_id || record.payment_status === 'void') && (
+            <Tooltip title={record.payment_status === 'void' ? '重新收款（冲正）' : '收款'}>
               <Button
                 type="text"
                 size="small"
@@ -335,6 +379,21 @@ export default function HistoryPage() {
                   setPayMethod('cash');
                   setPayOperator('');
                   setPayNotes('');
+                }}
+              />
+            </Tooltip>
+          )}
+          {record.payment_id && record.payment_status === 'ok' && (
+            <Tooltip title="作废收款（账务冲正，需填原因）">
+              <Button
+                type="text"
+                size="small"
+                danger
+                icon={<StopOutlined />}
+                onClick={() => {
+                  setVoidTarget(record);
+                  setVoidReason('');
+                  setVoidOperator('');
                 }}
               />
             </Tooltip>
@@ -515,7 +574,7 @@ export default function HistoryPage() {
           loading={isLoading}
           columns={columns}
           dataSource={data}
-          scroll={{ x: showXxl ? 920 : showXl ? 780 : 560 }}
+          scroll={{ x: showXxl ? 950 : showXl ? 810 : 590 }}
           pagination={{ pageSize: 15, showSizeChanger: true }}
           onRow={(record) => ({
             // 双击行快速打开详情，与列表页交互一致
@@ -717,6 +776,40 @@ export default function HistoryPage() {
         </Form>
       </Modal>
 
+      {/* 作废收款弹窗（账务冲正，原因必填留痕） */}
+      <Modal
+        title={`作废收款 · 处方 #${voidTarget?.id ?? ''}`}
+        open={voidTarget !== null}
+        onCancel={() => setVoidTarget(null)}
+        okText="确认作废"
+        cancelText="取消"
+        okButtonProps={{ danger: true, disabled: !voidReason.trim() }}
+        confirmLoading={voidMutation.isPending}
+        onOk={() => voidMutation.mutate({ id: voidTarget!.id!, reason: voidReason.trim(), operator: voidOperator.trim() || undefined })}
+        width={440}
+      >
+        <Space direction="vertical" style={{ width: '100%' }} size={12}>
+          <Alert
+            type="warning"
+            showIcon
+            message={`将作废 ${voidTarget?.patient_name || '该患者'} 的收款 ¥${(voidTarget?.total_amount ?? 0).toFixed(2)}`}
+            description="作废后处方回到「待收」，可重新收款修正金额；作废记录保留用于对账，作废原因必填。线下退款请自行与患者结清。"
+          />
+          <Input
+            placeholder="作废原因（必填，如：金额录错 / 患者退费）"
+            value={voidReason}
+            maxLength={50}
+            onChange={(e) => setVoidReason(e.target.value)}
+          />
+          <Input
+            placeholder="操作人（选填）"
+            value={voidOperator}
+            maxLength={20}
+            onChange={(e) => setVoidOperator(e.target.value)}
+          />
+        </Space>
+      </Modal>
+
       {/* 收款日结弹窗 */}
       <Modal
         title="收款日结"
@@ -731,11 +824,22 @@ export default function HistoryPage() {
             onChange={(v) => v && setSettleDate(v)}
             allowClear={false}
           />
+          <Button
+            icon={<PrinterOutlined />}
+            loading={printingSettlement}
+            disabled={!settlement}
+            onClick={() => void handlePrintSettlement()}
+          >
+            打印日结单
+          </Button>
           {settlement && (
             <>
               <Tag color="green">已收 {settlement.received_count} 笔 · ¥{settlement.received_total.toFixed(2)}</Tag>
               {settlement.pending_count > 0 && (
                 <Tag color="orange">待收 {settlement.pending_count} 笔 · ¥{settlement.pending_total.toFixed(2)}</Tag>
+              )}
+              {settlement.voided_count > 0 && (
+                <Tag color="red">作废 {settlement.voided_count} 笔 · ¥{settlement.voided_total.toFixed(2)}</Tag>
               )}
               {settlement.by_method.map((m) => (
                 <Tag key={m.method} color="blue">

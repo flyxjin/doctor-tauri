@@ -40,6 +40,11 @@ interface PaymentRecord {
   notes: string;
   /** 首次收款时间；修改金额/方式时保留，避免日结跨日漂移 */
   paid_at: string;
+  /** 'ok' 有效 | 'void' 已作废（017 迁移；作废留痕字段在冲正后保留） */
+  status: string;
+  voided_at: string;
+  voided_by: string;
+  void_reason: string;
 }
 
 interface Db {
@@ -302,6 +307,10 @@ function seedDb(): Db {
           operator: DOCTORS[(day + k) % DOCTORS.length],
           notes: '',
           paid_at: prescriptions[prescriptions.length - 1].created_at,
+          status: 'ok',
+          voided_at: '',
+          voided_by: '',
+          void_reason: '',
         });
       }
       logId += 1;
@@ -477,7 +486,43 @@ function dashboardData(): DashboardData {
     today_prescription_count: todays.length,
     today_revenue: Math.round(todays.reduce((s, p) => s + p.total_amount, 0) * 100) / 100,
     daily_trend: dailyTrend,
+    // 今日应复诊：与 commands.rs fetch_follow_ups 同口径——按患者最新一张处方算
+    follow_ups: buildFollowUps(),
   };
+}
+
+/** 今日应复诊（演示版）：复用与后端一致的"最新一张处方"口径 */
+function buildFollowUps(): DashboardData['follow_ups'] {
+  const today = daysAgo(0);
+  const latestByName = new Map<string, (typeof db.prescriptions)[number]>();
+  for (const p of db.prescriptions) {
+    const cur = latestByName.get(p.patient_name);
+    if (!cur || p.id! > cur.id!) latestByName.set(p.patient_name, p);
+  }
+  const out: DashboardData['follow_ups'] = [];
+  const pad = (n: number) => String(n).padStart(2, '0');
+  for (const p of latestByName.values()) {
+    if (!p.follow_up_days) continue;
+    const created = p.created_at.slice(0, 10);
+    const due = new Date(`${created}T00:00:00`);
+    due.setDate(due.getDate() + p.follow_up_days);
+    // 本地日期格式化（toISOString 会转 UTC 导致日期偏移）
+    const dueDate = `${due.getFullYear()}-${pad(due.getMonth() + 1)}-${pad(due.getDate())}`;
+    if (dueDate > today) continue;
+    const overdueDays = Math.round(
+      (new Date(`${today}T00:00:00`).getTime() - due.getTime()) / 86_400_000,
+    );
+    out.push({
+      prescription_id: p.id!,
+      patient_id: p.patient_id ?? null,
+      patient_name: p.patient_name,
+      diagnosis: p.diagnosis,
+      follow_up_days: p.follow_up_days,
+      due_date: dueDate,
+      overdue_days: overdueDays,
+    });
+  }
+  return out.sort((a, b) => a.due_date.localeCompare(b.due_date)).slice(0, 20);
 }
 
 function statisticsData(start: string, end: string): StatisticsData {
@@ -693,7 +738,12 @@ const handlers: Record<string, Handler> = {
       .slice(0, (limit as number) ?? 500)
       .map((p) => {
         const pay = p.id != null ? payMap.get(p.id) : undefined;
-        return { ...p, payment_id: pay?.id ?? null, payment_method: pay?.method ?? null };
+        return {
+          ...p,
+          payment_id: pay?.id ?? null,
+          payment_method: pay?.method ?? null,
+          payment_status: pay?.status ?? null,
+        };
       });
   },
 
@@ -729,6 +779,7 @@ const handlers: Record<string, Handler> = {
       total_amount: inp.total_amount,
       created_by: inp.created_by,
       created_at: now(),
+      follow_up_days: inp.follow_up_days ?? null,
       items,
     });
     pushLog('CREATE', 'prescription', id, `创建处方: 患者 ${inp.patient_name}`);
@@ -968,14 +1019,14 @@ const handlers: Record<string, Handler> = {
     const p = String(pin ?? '');
     if (!/^\d{4,12}$/.test(p)) throw new Error('PIN 码长度需为 4~12 位数字');
     const existed = Boolean(db.settings['lock_pin_hash']);
+    // 与真实后端同口径：已启用时拒绝裸设置（改 PIN 必须走 change）
+    if (existed) throw new Error('应用锁已启用，请使用「修改 PIN」功能（需验证当前 PIN）');
     db.settings['lock_pin_hash'] = p;
     db.settings['lock_failed_count'] = '0';
     db.settings['lock_locked_until'] = '0';
-    if (!existed) {
-      db.settings['lock_recovery_hash'] = '86420013'; // 演示恢复码固定值
-    }
-    pushLog('UPDATE', 'security', 0, existed ? '修改应用锁 PIN（演示）' : '启用应用锁（演示）');
-    return existed ? '' : '86420013';
+    db.settings['lock_recovery_hash'] = '86420013'; // 演示恢复码固定值
+    pushLog('UPDATE', 'security', 0, '启用应用锁（演示）');
+    return '86420013';
   },
 
   security_verify_lock: ({ pin }) => demoVerifyPin(String(pin ?? '')),
@@ -1124,11 +1175,15 @@ const handlers: Record<string, Handler> = {
     }
     const existing = db.payments.find((x) => x.prescription_id === pid);
     if (existing) {
-      // 修改金额/方式：保留首次 paid_at，避免「补录」把收入挪到别的日结日
+      const wasVoid = existing.status === 'void';
+      // 修改金额/方式：保留首次 paid_at，避免「补录」把收入挪到别的日结日；
+      // 对已作废收款重新录入视为冲正——恢复有效状态并刷新收款时间（作废留痕保留）
       existing.amount = amt;
       existing.method = m;
       existing.operator = String(operator ?? '');
       existing.notes = String(notes ?? '');
+      existing.status = 'ok';
+      if (wasVoid) existing.paid_at = now();
       pushLog('UPDATE', 'payment', existing.id, `修改收款: 处方 #${pid} ¥${amt.toFixed(2)}`);
       return existing.id;
     }
@@ -1141,14 +1196,42 @@ const handlers: Record<string, Handler> = {
       operator: String(operator ?? ''),
       notes: String(notes ?? ''),
       paid_at: now(),
+      status: 'ok',
+      voided_at: '',
+      voided_by: '',
+      void_reason: '',
     });
     pushLog('CREATE', 'payment', id, `收款: 处方 #${pid} ¥${amt.toFixed(2)}`);
     return id;
   },
 
+  // 作废收款（账务冲正）：与 commands.rs void_payment_impl 同口径
+  void_payment: ({ prescriptionId, reason, operator }) => {
+    const pid = prescriptionId as number;
+    const why = String(reason ?? '').trim();
+    if (!why) throw new Error('作废原因不能为空（作废属于账务冲正，必须留痕）');
+    const pay = db.payments.find((x) => x.prescription_id === pid);
+    if (!pay) throw new Error(`该处方没有收款记录（处方 id=${pid}），无需作废`);
+    if (pay.status === 'void') throw new Error('该处方收款已是作废状态，无需重复操作');
+    pay.status = 'void';
+    pay.voided_at = now();
+    pay.voided_by = String(operator ?? '');
+    pay.void_reason = why;
+    const p = db.prescriptions.find((v) => v.id === pid);
+    pushLog(
+      'DELETE',
+      'payment',
+      pay.id,
+      `作废收款: 患者 ${p?.patient_name ?? ''} 处方#${pid}，原因: ${why}`,
+    );
+    return null;
+  },
+
   get_daily_settlement: ({ date }) => {
     const d = String(date ?? '');
-    const paid = db.payments.filter((p) => p.paid_at.slice(0, 10) === d);
+    // 已收只含有效收款；作废按 voided_at 归日单列（与 commands.rs get_daily_settlement_impl 同口径）
+    const paid = db.payments.filter((p) => p.status === 'ok' && p.paid_at.slice(0, 10) === d);
+    const voided = db.payments.filter((p) => p.voided_at.slice(0, 10) === d);
     const items = paid
       .map((pay) => {
         const pres = db.prescriptions.find((p) => p.id === pay.prescription_id);
@@ -1170,7 +1253,9 @@ const handlers: Record<string, Handler> = {
       cur.total_amount += it.amount;
       byMethodMap.set(it.method, cur);
     }
-    const paidIds = new Set(items.map((i) => i.prescription_id));
+    const paidIds = new Set(
+      db.payments.filter((p) => p.status === 'ok').map((p) => p.prescription_id),
+    );
     const pending = db.prescriptions.filter(
       (p) => p.created_at.slice(0, 10) === d && p.id != null && !paidIds.has(p.id),
     );
@@ -1180,6 +1265,8 @@ const handlers: Record<string, Handler> = {
       received_total: Math.round(items.reduce((s, i) => s + i.amount, 0) * 100) / 100,
       pending_count: pending.length,
       pending_total: Math.round(pending.reduce((s, p) => s + p.total_amount, 0) * 100) / 100,
+      voided_count: voided.length,
+      voided_total: Math.round(voided.reduce((s, p) => s + p.amount, 0) * 100) / 100,
       by_method: [...byMethodMap.values()]
         .map((v) => ({ ...v, total_amount: Math.round(v.total_amount * 100) / 100 }))
         .sort((a, b) => b.total_amount - a.total_amount),
@@ -1278,6 +1365,13 @@ function pushLog(opType: string, targetType: string, targetId: number, details: 
 }
 
 // ==================== 安装拦截 ====================
+
+/**
+ * 演示模式已实现的命令名清单（供契约测试消费）：
+ * api/tauri.ts 新增 invoke 命令时必须同步补齐 mock 实现，
+ * 否则浏览器演示模式会在调用时抛"未知命令"——由 tauriMock.contract.test.ts 兜底。
+ */
+export const MOCK_COMMAND_NAMES: readonly string[] = Object.keys(handlers);
 
 export function installTauriMock(): void {
   const w = window as unknown as {

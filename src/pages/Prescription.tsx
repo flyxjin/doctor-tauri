@@ -39,6 +39,7 @@ import EmptyState from '@/components/EmptyState';
 import QueryErrorAlert from '@/components/QueryErrorAlert';
 import TemplateSelector from '@/components/TemplateSelector';
 import { printHtmlInIframe } from '@/utils/print';
+import { invalidatePrescriptionData } from '@/utils/cacheInvalidation';
 import { formatError } from '@/utils/formatError';
 import { aggregateInventory } from '@/utils/inventory';
 import { checkAllergy } from '@/utils/allergy';
@@ -58,6 +59,8 @@ interface PatientForm {
   diagnosis: string;
   dosage_count: number;
   usage_method?: string;
+  /** 复诊提醒天数（天；不选 = 不提醒） */
+  follow_up_days?: number;
   created_by: string;
 }
 
@@ -205,6 +208,7 @@ export default function PrescriptionPage() {
         created_by?: string;
         dosage_count?: number;
         usage_method?: string;
+        follow_up_days?: number | null;
         items: Array<{
           medicine_id: number;
           medicine_name: string;
@@ -222,6 +226,7 @@ export default function PrescriptionPage() {
         created_by: payload.created_by ?? '',
         dosage_count: payload.dosage_count ?? 1,
         usage_method: payload.usage_method ?? '',
+        follow_up_days: payload.follow_up_days ?? undefined,
       });
       setItems(
         payload.items.map((i) => ({
@@ -287,16 +292,9 @@ export default function PrescriptionPage() {
     mutationFn: createPrescription,
     onSuccess: (id, vars) => {
       message.success(`处方已保存（编号 ${id}）`);
-      // 开方扣减库存，需失效库存/效期/统计/患者视图等全部关联缓存；
-      // ['prescriptions'] 前缀匹配不到 ['patient-prescriptions', ...]
-      queryClient.invalidateQueries({ queryKey: ['prescriptions'] });
-      queryClient.invalidateQueries({ queryKey: ['inventory'] });
-      queryClient.invalidateQueries({ queryKey: ['inventory-history'] });
-      queryClient.invalidateQueries({ queryKey: ['expiring-batches'] });
-      queryClient.invalidateQueries({ queryKey: ['dashboard'] });
-      queryClient.invalidateQueries({ queryKey: ['statistics'] });
-      queryClient.invalidateQueries({ queryKey: ['patient-prescriptions'] });
-      queryClient.invalidateQueries({ queryKey: ['patient-statistics'] });
+      // 开方 = 处方结构变化 + FEFO 扣减库存，集中失效处方域与库存域
+      // （原手写清单两次漏失效 patient-prescriptions，见 cacheInvalidation.ts 说明）
+      invalidatePrescriptionData(queryClient);
       setLastCreatedId(id);
       // 保存成功后直接进入收款流程（可跳过，历史页可补收）
       setPaymentModal({ id, amount: vars.total_amount });
@@ -425,6 +423,31 @@ export default function PrescriptionPage() {
     setItems((prev) => prev.filter((_, i) => i !== index));
   };
 
+  // 键盘选药：搜索框内 ↑/↓ 移动高亮、Enter 加入处方，鼠标悬停同步高亮。
+  // 中文输入法组词状态的 Enter 是"确认拼音"而非选药，必须用 isComposing 拦截。
+  const [activeIndex, setActiveIndex] = useState(0);
+  const searchListRef = useRef<HTMLDivElement>(null);
+  useEffect(() => setActiveIndex(0), [keyword]);
+  useEffect(() => {
+    searchListRef.current
+      ?.querySelector('.medicine-search-item.active')
+      ?.scrollIntoView({ block: 'nearest' });
+  }, [activeIndex, visibleMedicines.length]);
+  const onSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.nativeEvent.isComposing) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setActiveIndex((i) => Math.min(i + 1, Math.max(0, visibleMedicines.length - 1)));
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setActiveIndex((i) => Math.max(i - 1, 0));
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      const m = visibleMedicines[activeIndex];
+      if (m) addMedicine(m);
+    }
+  };
+
   // 姓名唯一匹配患者档案时建立外键关联（重名/无档案/手输未匹配保持 null，仍按姓名关联）
   const resolvePatientId = (name: string): number | null => {
     if (!name) return null;
@@ -434,6 +457,13 @@ export default function PrescriptionPage() {
 
   // 复诊动线：患者姓名与档案唯一匹配时，取其最近 3 张处方供一键载入
   const patientNameWatch = Form.useWatch('patient_name', form);
+  // 重名患者提示：唯一匹配才建立档案外键关联，重名时静默降级为仅姓名关联——
+  // 把这一降级显式提示给开方者，避免"以为关联了档案"的错觉（v1.15.0）
+  const dupPatientCount = useMemo(() => {
+    const n = String(patientNameWatch ?? '').trim();
+    if (!n) return 0;
+    return (patients ?? []).filter((p) => p.name === n).length;
+  }, [patientNameWatch, patients]);
   const diagnosisWatch = Form.useWatch('diagnosis', form);
   // 煎服法（用法）单独监听：另存为我的方剂时写入模板 description，避免与主治混淆
   const usageMethodWatch = Form.useWatch('usage_method', form);
@@ -463,6 +493,7 @@ export default function PrescriptionPage() {
         created_by: record.created_by,
         dosage_count: record.dosage_count ?? 1,
         usage_method: record.usage_method ?? '',
+        follow_up_days: record.follow_up_days ?? undefined,
       });
       setItems(
         record.items.map((i) => ({
@@ -596,6 +627,7 @@ export default function PrescriptionPage() {
         diagnosis: values.diagnosis ?? '',
         dosage_count: Math.min(999, Math.max(1, Math.round(values.dosage_count ?? 1))),
         usage_method: (values.usage_method ?? '').trim(),
+        follow_up_days: values.follow_up_days ?? null,
         total_amount: Number((totalAmount * dosageCount).toFixed(2)),
         created_by: values.created_by ?? '',
         created_at: createdDate.format('YYYY-MM-DD HH:mm:ss'),
@@ -812,14 +844,19 @@ export default function PrescriptionPage() {
             placeholder="搜索药材（支持拼音首字母，如 dh）"
             allowClear
             onChange={(e) => setKeyword(e.target.value)}
-            style={{ marginBottom: 8 }}
+            onKeyDown={onSearchKeyDown}
+            style={{ marginBottom: 4 }}
           />
-          <div>
+          <div style={{ fontSize: 11, color: 'var(--text-muted)', marginBottom: 6 }}>
+            ↑↓ 选择 · Enter 加药
+          </div>
+          <div ref={searchListRef}>
             {visibleMedicines.length > 0 ? (
-              visibleMedicines.map((m) => (
+              visibleMedicines.map((m, idx) => (
                 <div
                   key={m.id}
-                  className="medicine-search-item"
+                  className={`medicine-search-item${idx === activeIndex ? ' active' : ''}`}
+                  onMouseEnter={() => setActiveIndex(idx)}
                   onClick={() => addMedicine(m)}
                 >
                   <div className="name">{m.name}</div>
@@ -844,6 +881,13 @@ export default function PrescriptionPage() {
                 label="患者姓名"
                 rules={[{ required: true, message: '请输入患者姓名' }]}
                 style={{ flex: 1, minWidth: 140 }}
+                extra={
+                  dupPatientCount > 1 ? (
+                    <span style={{ color: 'var(--warning-color)' }}>
+                      已有 {dupPatientCount} 位同名患者，本处方将不关联具体档案（仅按姓名记录）
+                    </span>
+                  ) : undefined
+                }
               >
                 <AutoComplete
                   placeholder="输入姓名可选择已有患者"
@@ -878,6 +922,16 @@ export default function PrescriptionPage() {
                 style={{ width: 90 }}
               >
                 <InputNumber min={1} max={999} precision={0} style={{ width: '100%' }} />
+              </Form.Item>
+              <Form.Item name="follow_up_days" label="复诊提醒" style={{ width: 130 }}>
+                <Select
+                  allowClear
+                  placeholder="不提醒"
+                  options={[3, 7, 10, 14, 21, 30, 60, 90].map((v) => ({
+                    value: v,
+                    label: `${v} 天后`,
+                  }))}
+                />
               </Form.Item>
               <Form.Item
                 name="usage_method"

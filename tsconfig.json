@@ -24,5 +24,8 @@
     }
   },
   "include": ["src"],
+  // 契约测试刻意使用 Node API 读源码（仅 vitest 执行，vitest 自带 node 类型解析）；
+  // TS6 下 tsc 前端程序对 node: 前缀报 TS2591，故排除出浏览器侧类型检查
+  "exclude": ["src/mocks/tauriMock.contract.test.ts"],
   "references": [{ "path": "./tsconfig.node.json" }]
 }

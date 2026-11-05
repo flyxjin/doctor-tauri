@@ -138,6 +138,47 @@
 
 ---
 
+## 技术债与升级轨道（v1.16.0 盘点）
+
+### 已清理（v1.16.0）
+
+- ✅ **commands.rs 单体拆分** — 5400+ 行按业务域拆为 `commands/` 目录（medicine / inventory /
+  prescription / patient / settings / payment / stats / import_export / logs / backup + 共享
+  mod.rs + 独立 tests.rs），机械搬移不改函数体；lib.rs 注册改为域全路径（tauri 命令宏按定义模块解析）
+- ✅ **迁移注册防漏** — 新增测试校验 `migrations/` 目录文件与 `MIGRATIONS` 数组一一对应且顺序一致，
+  新增迁移忘注册从"静默不生效"变为"测试失败"
+- ✅ **日结边界统一** — 收款日结从 `<= '23:59:59'` 闭区间改为与其他时间筛选一致的半开区间
+  `[当日 00:00, 次日 00:00)`，23:59:59.5 的收款不再漏进次日
+- ✅ **缓存失效集中化** — 新增 [cacheInvalidation.ts](../src/utils/cacheInvalidation.ts)，
+  按业务域（处方/库存/收款）集中失效，替换各页手写清单（`['prescriptions']` 匹配不到
+  `['patient-prescriptions']` 的坑已实际踩过两次）
+- ✅ **演示模式契约测试** — 校验 api/tauri.ts 每个命令都有 mock 实现（及反向无遗留），
+  mock 与后端双实现的"覆盖面漂移"由测试兜底
+
+### 挂起项（按既定结论延后，勿遗忘）
+
+1. **金额 f64 → 整数分** — 目前靠 `round_amount` 每步取整 + 0.01 容差缓解，长期应改为
+   INTEGER 分存储。涉及 6 张表列类型迁移（medicines/inventory/prescription_items/
+   inventory_history/payments/prescriptions）+ 全部 `_impl` 与前端格式化，**必须与下一个
+   涉及金额的业务迁移合并做**，单独为它发版的性价比低。
+2. **患者/库存服务端分页** — 目前"整库拉取 + 前端过滤"，488 药材无压力；患者档案增长到
+   数千条后再做（届时 History 页 500 条上限一并重审）。
+3. **演示 mock 与 Rust 的行为级对账** — 覆盖面已由契约测试兜底，FEFO/日结等业务行为
+   双实现的一致性仍靠人工；若演示模式重要性上升，可考虑降级为"静态数据展示"级 mock。
+
+### 前端大版本升级轨道（一次性专项，勿与功能混版）
+
+| 升级 | 收益 | 主要工作量 |
+|------|------|-----------|
+| **antd 5 → 6**（含 @ant-design/icons 6） | 移除 `@ant-design/v5-patch-for-react-19`、获得 React 19 原生支持与新 token 体系 | 9 页 + 组件适配、`imageStyle` 等废弃 API 清理、主题双轨 CSS 重审 |
+| react-router-dom 6 → 7 | 保持路由生态不过时 | API 变化评估（相对小） |
+| vite 7 → 8 / eslint 9 → 10 / typescript 6 → 7 / @types/node 20 → 26 | 工具链保鲜 | 各自 breaking changes 逐一过 |
+
+> 原则：小版本随时跟（v1.16.0 已全部升到 semver 上限），大版本一次一个专项 + 全量回归，
+> 不与功能版本混发。
+
+---
+
 ## 版本规划
 
 | 版本 | 目标 | 关键交付 |

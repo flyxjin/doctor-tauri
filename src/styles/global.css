@@ -633,6 +633,12 @@ body,
   border-color: var(--primary-color);
 }
 
+/* 键盘导航高亮（方向键选药）：与 hover 同视觉，深浅主题经 CSS 变量适配 */
+.medicine-search-item.active {
+  background: var(--primary-light);
+  border-color: var(--primary-color);
+}
+
 .medicine-search-item .name {
   font-family: var(--font-display);
   font-weight: 500;

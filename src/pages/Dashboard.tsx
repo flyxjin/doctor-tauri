@@ -7,10 +7,11 @@ import {
   MedicineBoxOutlined,
   PlusOutlined,
   ReloadOutlined,
+  TeamOutlined,
 } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import { getDashboardData } from '@/api/tauri';
-import type { DashboardDailyTrend, LowStockItem, Prescription } from '@/types';
+import type { DashboardDailyTrend, FollowUpItem, LowStockItem, Prescription } from '@/types';
 import StatCard from '@/components/StatCard';
 import EmptyState from '@/components/EmptyState';
 import TrendChart from '@/components/TrendChart';
@@ -66,6 +67,40 @@ export default function Dashboard() {
       render: (v: number) => `¥${v.toFixed(2)}`,
     },
     { title: '时间', dataIndex: 'created_at', key: 'created_at', width: 180 },
+  ];
+
+  // 今日应复诊（含逾期）：点「查看处方」跳历史页并自动打开详情，可在详情中一键复制到处方
+  const followUpColumns: ColumnsType<FollowUpItem> = [
+    { title: '患者', dataIndex: 'patient_name', key: 'patient_name', width: 110 },
+    { title: '诊断', dataIndex: 'diagnosis', key: 'diagnosis', ellipsis: true },
+    {
+      title: '状态',
+      key: 'overdue',
+      width: 100,
+      render: (_v, r) =>
+        r.overdue_days > 0 ? (
+          <Tag color="red">逾期 {r.overdue_days} 天</Tag>
+        ) : (
+          <Tag color="green">今日应诊</Tag>
+        ),
+    },
+    { title: '应诊日期', dataIndex: 'due_date', key: 'due_date', width: 110 },
+    { title: '复诊周期', dataIndex: 'follow_up_days', key: 'follow_up_days', width: 90, render: (v: number) => `${v} 天` },
+    {
+      title: '',
+      key: 'action',
+      width: 100,
+      render: (_v, r) => (
+        <Button
+          type="link"
+          size="small"
+          icon={<FileTextOutlined />}
+          onClick={() => navigate('/history', { state: { focusId: r.prescription_id } })}
+        >
+          查看处方
+        </Button>
+      ),
+    },
   ];
 
   return (
@@ -213,6 +248,30 @@ export default function Dashboard() {
               { key: 'revenue', name: '营收', color: 'var(--accent-color)' },
               { key: 'prescription_count', name: '处方数', color: 'var(--primary-color)', area: false },
             ]}
+          />
+        </div>
+      )}
+
+      {/* 今日应复诊：中医"N 席一疗程"复诊动线，按开方时设定的提醒天数生成 */}
+      {data && data.follow_ups && data.follow_ups.length > 0 && (
+        <div className="table-card" style={{ marginBottom: 16 }}>
+          <div className="table-title">
+            <TeamOutlined style={{ marginRight: 6 }} />
+            今日应复诊
+            <Tag color="red" style={{ marginLeft: 8 }}>
+              {data.follow_ups.length} 人
+            </Tag>
+            <span style={{ marginLeft: 12, fontSize: 12, fontWeight: 400, color: 'var(--text-muted)' }}>
+              按开方时设定的复诊天数提醒（含逾期）；复诊后开新方会自动清除旧提醒
+            </span>
+          </div>
+          <Table<FollowUpItem>
+            rowKey="prescription_id"
+            size="small"
+            loading={isLoading}
+            columns={followUpColumns}
+            dataSource={data.follow_ups}
+            pagination={false}
           />
         </div>
       )}

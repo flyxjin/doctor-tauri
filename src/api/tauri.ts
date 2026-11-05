@@ -372,6 +372,18 @@ export async function getDailySettlement(date: string): Promise<DailySettlement>
   return invoke<DailySettlement>('get_daily_settlement', { date });
 }
 
+/**
+ * 作废收款（账务冲正）：保留原记录标记为已作废，处方回到「待收」，
+ * 可重新收款冲正。原因必填（强制留痕）。
+ */
+export async function voidPayment(
+  prescriptionId: number,
+  reason: string,
+  operator?: string,
+): Promise<void> {
+  return invoke<void>('void_payment', { prescriptionId, reason, operator });
+}
+
 /** 是否全新安装（无患者且无处方）：用于首次使用向导 */
 export async function isFreshInstall(): Promise<boolean> {
   return invoke<boolean>('is_fresh_install');

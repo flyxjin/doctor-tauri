@@ -31,6 +31,9 @@ export function useCopyToPrescription(onClose?: () => void) {
       created_by: record.created_by,
       dosage_count: record.dosage_count ?? 1,
       usage_method: record.usage_method ?? '',
+      // 复诊提醒随方走：复诊动线（应诊列表/历史复制）正是设置提醒的场景，
+      // 丢失会让看板"今日应复诊"在复诊后静默消失（v1.17.0 修复）
+      follow_up_days: record.follow_up_days ?? null,
       items: record.items.map((i) => ({
         medicine_id: i.medicine_id,
         medicine_name: i.medicine_name,
