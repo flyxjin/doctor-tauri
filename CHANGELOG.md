@@ -2,6 +2,23 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/) 规范。
 
+## [1.17.1] - 2026-11-20 — 版本号同步覆盖 lockfile + 版本/文档漂移对齐（无用户可见行为变化）
+
+### 工程维护
+
+- **`version:sync` 覆盖 package-lock.json** — 以 `package.json` 为 SSOT，同步根条目与
+  `packages[""]` 的 `version`；采用锚点文本替换（`"name"` 后紧跟的 `version`），保留缩进与
+  其余字段原样，不做 JSON 重排。lockfile 缺失、JSON 解析失败、结构不符或匹配数不为 2 时
+  警告跳过并提示人工检查，不中断脚本。
+- **版本/文档漂移清理** — lockfile 根版本由 1.15.0 补齐到 1.17.0；用户操作手册的软件/文档
+  版本与页脚适用版本对齐 V1.17.0；ARCHITECTURE 测试地图更正为后端 105 + 前端 90；
+  软著申请指南在原处注明 V1.16.0 为**登记冻结版本**，不随仓库升版变动。
+
+### 验证
+
+- `npx tsc --noEmit`：0 error；`npx eslint src`：0 error；
+- `npx vitest run`：10 个测试文件 90 passed。
+
 ## [1.17.0] - 2026-10-30 — 全面复审：修真 bug + 收紧安全面 + 清理文档腐化与遗留脚本
 
 ### 修复（重要）
