@@ -120,9 +120,9 @@
 | 后端 | `security.rs` | PIN 哈希往返与规则、锁定状态机、恢复码流程、setup 防绕过、DPAPI 加解密与篡改 |
 | 后端 | `backup.rs` / `db.rs` | 备份往返（含加密）、保留策略 / 迁移幂等、外键、还原替换 |
 | 后端 | `updater.rs` / `compatibility.rs` | 版本比较与 SHA256 解析 / 十八反十九畏矩阵 |
-| 前端 | `src/**/*.test.ts(x)` 共 86 个 | CSV 往返（引号内换行/注入防护）/ 剂量解析 / 过敏匹配 / 库存聚合 / 模板服务 / 开方保存流程 / 盘点 / **演示模式契约** |
+| 前端 | `src/**/*.test.ts(x)` 共 90 个 | CSV 往返（引号内换行/注入防护）/ 剂量解析 / 过敏匹配 / 库存聚合 / 模板服务 / 开方保存流程 / 盘点 / **演示模式契约** |
 
-后端合计 104、前端合计 86。运行：`npm test`（vitest）、`cargo test --lib`；门禁：CI 同时跑 `tsc` / `eslint` / `cargo clippy -D warnings` / `cargo fmt --check`。
+后端合计 105、前端合计 90。运行：`npm test`（vitest）、`cargo test --lib`；门禁：CI 同时跑 `tsc` / `eslint` / `cargo clippy -D warnings` / `cargo fmt --check`。
 
 ## 5. 代码约定
 
@@ -141,4 +141,4 @@
 
 ---
 
-*最后更新：2026-10-30（对应 V1.17.0，后端 104 + 前端 86 测试）*
+*最后更新：2026-11-20（对应 V1.17.0，后端 105 + 前端 90 测试）*
