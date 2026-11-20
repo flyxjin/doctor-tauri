@@ -46,6 +46,7 @@ import StatCard from '@/components/StatCard';
 import { useCrudMutations } from '@/hooks/useCrudMutations';
 import { useCopyToPrescription } from '@/hooks/useCopyToPrescription';
 import { useCsvExport } from '@/hooks/useCsvExport';
+import { formatCents } from '@/utils/money';
 
 const { TextArea } = Input;
 const { Title, Text } = Typography;
@@ -433,13 +434,13 @@ function PatientDetailDrawer({ patient, onClose }: PatientDetailDrawerProps) {
     { title: '诊断', dataIndex: 'diagnosis', key: 'diagnosis', ellipsis: true },
     {
       title: '金额',
-      dataIndex: 'total_amount',
-      key: 'total_amount',
+      dataIndex: 'total_amount_cents',
+      key: 'total_amount_cents',
       width: 110,
       align: 'right',
       render: (v: number) => (
         <Tag color="blue" style={{ borderRadius: 4 }}>
-          ¥{v.toFixed(2)}
+          ¥{formatCents(v)}
         </Tag>
       ),
     },
@@ -526,7 +527,7 @@ function PatientDetailDrawer({ patient, onClose }: PatientDetailDrawerProps) {
             <Col span={6}>
               <Statistic
                 title="累计金额"
-                value={statistics?.total_amount ?? 0}
+                value={(statistics?.total_amount_cents ?? 0) / 100}
                 precision={2}
                 prefix="¥"
                 loading={loadingStats}

@@ -29,7 +29,8 @@ export interface Inventory {
   expiry_date?: string | null;
   quantity: number;
   unit: string;
-  price: number;
+  /** 单价（整数分，1 元 = 100 分） */
+  price_cents: number;
   min_stock: number;
   notes?: string;
   created_at?: string | null;
@@ -53,7 +54,8 @@ export interface Prescription {
   usage_method?: string;
   /** 复诊提醒天数（开方后 N 天应复诊；null/undefined = 未设置，历史数据为 null） */
   follow_up_days?: number | null;
-  total_amount: number;
+  /** 处方总金额（整数分） */
+  total_amount_cents: number;
   created_by: string;
   created_at?: string | null;
 }
@@ -65,8 +67,10 @@ export interface PrescriptionItem {
   medicine_name: string;
   quantity: number;
   unit: string;
-  price: number;
-  amount: number;
+  /** 单价（整数分） */
+  price_cents: number;
+  /** 金额（整数分） */
+  amount_cents: number;
   /** 扣减的批次 ID（008 迁移新增；删除处方时按此精确回扣） */
   batch_id?: number | null;
 }
@@ -91,8 +95,10 @@ export interface InventoryHistory {
   medicine_name: string;
   type: string;
   quantity: number;
-  price?: number | null;
-  total_amount?: number | null;
+  /** 单价（整数分；无价格信息时为 null） */
+  price_cents?: number | null;
+  /** 金额（整数分；无价格信息时为 null） */
+  total_amount_cents?: number | null;
   operator?: string;
   notes?: string;
   created_at?: string | null;
@@ -109,7 +115,8 @@ export interface ExpiringBatch {
   expiry_date: string;
   quantity: number;
   unit: string;
-  price: number;
+  /** 单价（整数分） */
+  price_cents: number;
 }
 
 export interface OperationLog {
@@ -140,7 +147,8 @@ export interface LowStockItem {
 
 export interface DashboardDailyTrend {
   date: string;
-  revenue: number;
+  /** 营收（整数分） */
+  revenue_cents: number;
   prescription_count: number;
 }
 
@@ -161,14 +169,15 @@ export interface FollowUpItem {
 export interface DashboardData {
   medicine_count: number;
   prescription_count: number;
-  total_stock_value: number;
+  /** 库存总值（整数分） */
+  total_stock_value_cents: number;
   low_stock_count: number;
   low_stock_list: LowStockItem[];
   recent_prescriptions: Prescription[];
   /** 今日开方数（按本地日期匹配） */
   today_prescription_count: number;
-  /** 今日销售收入（按本地日期匹配） */
-  today_revenue: number;
+  /** 今日销售收入（整数分，按本地日期匹配） */
+  today_revenue_cents: number;
   /** 近 7 天每日营收与处方数趋势 */
   daily_trend: DashboardDailyTrend[];
   /** 今日应复诊（含逾期）患者列表，按应诊日期升序（最紧急在前） */
@@ -177,21 +186,25 @@ export interface DashboardData {
 
 export interface StatisticsSummary {
   prescription_count: number;
-  total_amount: number;
+  /** 总金额（整数分） */
+  total_amount_cents: number;
   medicine_kinds: number;
-  avg_amount: number;
+  /** 客单价（整数分） */
+  avg_amount_cents: number;
 }
 
 export interface TopMedicine {
   medicine_name: string;
   total_quantity: number;
-  total_amount: number;
+  /** 金额（整数分） */
+  total_amount_cents: number;
 }
 
 export interface DailyTrend {
   date: string;
   prescription_count: number;
-  total_amount: number;
+  /** 金额（整数分） */
+  total_amount_cents: number;
 }
 
 export interface StatisticsData {
@@ -326,7 +339,8 @@ export interface Patient {
 /** 患者统计数据（与 Rust PatientStatistics 对齐） */
 export interface PatientStatistics {
   prescription_count: number;
-  total_amount: number;
+  /** 消费总额（整数分） */
+  total_amount_cents: number;
   first_visit?: string | null;
   last_visit?: string | null;
 }
@@ -351,7 +365,8 @@ export interface MyTemplate {
 export interface DoctorStat {
   created_by: string;
   prescription_count: number;
-  total_amount: number;
+  /** 金额（整数分） */
+  total_amount_cents: number;
 }
 
 /** 旧版（perMachine 管理员安装）残留信息 */
@@ -366,7 +381,8 @@ export interface LegacyInstall {
 export interface PaymentMethodSummary {
   method: string;
   count: number;
-  total_amount: number;
+  /** 小计（整数分） */
+  total_amount_cents: number;
 }
 
 /** 日结明细行（一笔收款） */
@@ -374,7 +390,8 @@ export interface SettlementItem {
   payment_id: number;
   prescription_id: number;
   patient_name: string;
-  amount: number;
+  /** 收款金额（整数分） */
+  amount_cents: number;
   method: string;
   paid_at?: string | null;
   operator: string;
@@ -384,12 +401,15 @@ export interface SettlementItem {
 export interface DailySettlement {
   date: string;
   received_count: number;
-  received_total: number;
+  /** 已收合计（整数分） */
+  received_total_cents: number;
   pending_count: number;
-  pending_total: number;
+  /** 待收合计（整数分） */
+  pending_total_cents: number;
   /** 当日作废的收款（按作废时间归日）：笔数与金额（冲正后仍归属其作废当日） */
   voided_count: number;
-  voided_total: number;
+  /** 作废合计（整数分） */
+  voided_total_cents: number;
   by_method: PaymentMethodSummary[];
   items: SettlementItem[];
 }

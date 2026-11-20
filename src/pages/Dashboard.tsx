@@ -16,6 +16,7 @@ import StatCard from '@/components/StatCard';
 import EmptyState from '@/components/EmptyState';
 import TrendChart from '@/components/TrendChart';
 import QueryErrorAlert from '@/components/QueryErrorAlert';
+import { formatCents } from '@/utils/money';
 
 export default function Dashboard() {
   const navigate = useNavigate();
@@ -61,10 +62,10 @@ export default function Dashboard() {
     { title: '诊断', dataIndex: 'diagnosis', key: 'diagnosis', ellipsis: true },
     {
       title: '金额',
-      dataIndex: 'total_amount',
-      key: 'total_amount',
+      dataIndex: 'total_amount_cents',
+      key: 'total_amount_cents',
       align: 'right',
-      render: (v: number) => `¥${v.toFixed(2)}`,
+      render: (v: number) => `¥${formatCents(v)}`,
     },
     { title: '时间', dataIndex: 'created_at', key: 'created_at', width: 180 },
   ];
@@ -143,7 +144,7 @@ export default function Dashboard() {
           <div className="today-banner-divider" />
           <div className="today-banner-item">
             <span className="today-banner-num">
-              ¥{(data?.today_revenue ?? 0).toFixed(2)}
+              ¥{formatCents(data?.today_revenue_cents ?? 0)}
             </span>
             <span className="today-banner-unit">销售收入</span>
           </div>
@@ -177,7 +178,7 @@ export default function Dashboard() {
           <div>
             <StatCard
               title="库存总值"
-              value={data?.total_stock_value ?? 0}
+              value={(data?.total_stock_value_cents ?? 0) / 100}
               precision={2}
               prefix="¥"
               loading={isLoading}
@@ -245,7 +246,7 @@ export default function Dashboard() {
             height={240}
             lines={[
               // 使用 CSS 变量，浅色/深色主题下自动适配
-              { key: 'revenue', name: '营收', color: 'var(--accent-color)' },
+              { key: 'revenue_cents', name: '营收', color: 'var(--accent-color)' },
               { key: 'prescription_count', name: '处方数', color: 'var(--primary-color)', area: false },
             ]}
           />

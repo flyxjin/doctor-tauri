@@ -70,17 +70,36 @@
 - 回归测试：`test_business_date_is_local_wall_clock`、`test_normalize_local_datetime`。
 - 例外：`patients` 表建表即用 `datetime('now','localtime')`（历史遗留），新查询勿混用两种口径。
 
-### 3.4 金额与浮点
-- 金额一律 `round_amount(quantity * price)` 服务端重算，不信任前端；
-- FEFO 余量判定用 `STOCK_EPSILON = 1e-6` 容差，防浮点累加残值误报库存不足。
+### 3.4 金额口径（v1.18.0 起整数分）
+- **存储与传输一律整数分**（`Cents = i64` / TS `Cents = number`）：`inventory.price_cents`、
+  `prescription_items.price_cents/amount_cents`、`prescriptions.total_amount_cents`、
+  `inventory_history.price_cents/total_amount_cents`、`payments.amount_cents`、
+  `prescription_item_batches.price_cents`，IPC 与统计 DTO 同样以 `*_cents` 结尾。
+- **计算**：`cents_mul(quantity, price_cents)` 做唯一一次四舍五入；总金额服务端重算，
+  不信任前端。统计聚合 `CAST(ROUND(SUM(...)) AS INTEGER)`。
+- **边界转换**：CSV 导入导出、表单输入的「元」只在边界用 `yuan_to_cents` /
+  `parseYuanToCents` / `formatCents` 转换，业务链路不再出现元单位的浮点运算。
+- **NULL 语义**：`inventory_history` 的价格/金额允许为 NULL（历史无价记录），迁移与查询
+  均保留 NULL，不折算为 0。
+- `quantity` / `min_stock` 仍是 `REAL`（克数与阈值，不是金额）。
+
+### 3.4.1 迁移 018 与备份
+- `018_money_to_cents.sql` 重建 6 张表、8 个金额列，写入 `ROUND(x * 100)`；重建需要临时
+  关闭外键，文件首行标记 `-- @foreign_keys=off`，`run_migrations` 在事务外执行
+  `PRAGMA foreign_keys=OFF`，提交前跑 `PRAGMA foreign_key_check`，通过后恢复 `ON`。
+- 迁移前自动 `VACUUM INTO` 生成 `pre_migration_018_<时间戳>.db`；失败保留该文件供回滚。
+- 迁移不可逆（REAL 元 → INTEGER 分），升级后不能用旧版本打开数据库。
+
+### 3.4.2 浮点残留
+- FEFO 余量判定用 `STOCK_EPSILON = 1e-6` 容差，防浮点累加残值误报库存不足（数量仍为 REAL）。
 
 ### 3.5 数据库迁移
 - 新增迁移：写 `migrations/NNN_描述.sql` → 在 `db.rs` 的 `MIGRATIONS` 数组按序注册（`include_str!` 编译期嵌入）；
   **忘注册会被测试 `test_all_migration_files_are_registered` 拦下**（目录与数组一一对应 + 顺序一致）；
 - 幂等：`schema_migrations` 记录已应用版本；每个迁移文件在 `unchecked_transaction` 内执行；恢复旧备份后会自动补跑迁移（`restore_backup` 内）；
-- 当前 17 个迁移（001 ~ 017）：016 为收款表 `payments`（一处方一条，`prescription_id` UNIQUE）；
+- 当前 18 个迁移（001 ~ 018）：016 为收款表 `payments`（一处方一条，`prescription_id` UNIQUE）；
   017 为收款作废审计字段（`status`/`voided_at`/`voided_by`/`void_reason`）+ 处方复诊提醒
-  `prescriptions.follow_up_days`。
+  `prescriptions.follow_up_days`；018 为金额列 REAL 元 → INTEGER 分（见 §3.4.1）。
 
 ### 3.6 备份体系（v1.14.0 起默认加密）
 - 手动：`create_backup` 命令；自动：每日首次启动若当天无备份则静默创建 `medicine_system_auto_*`；
@@ -122,7 +141,7 @@
 | 后端 | `updater.rs` / `compatibility.rs` | 版本比较与 SHA256 解析 / 十八反十九畏矩阵 |
 | 前端 | `src/**/*.test.ts(x)` 共 90 个 | CSV 往返（引号内换行/注入防护）/ 剂量解析 / 过敏匹配 / 库存聚合 / 模板服务 / 开方保存流程 / 盘点 / **演示模式契约** |
 
-后端合计 105、前端合计 90。运行：`npm test`（vitest）、`cargo test --lib`；门禁：CI 同时跑 `tsc` / `eslint` / `cargo clippy -D warnings` / `cargo fmt --check`。
+后端合计 113、前端合计 98。运行：`npm test`（vitest）、`cargo test --lib`；门禁：CI 同时跑 `tsc` / `eslint` / `cargo clippy -D warnings` / `cargo fmt --check`。
 
 ## 5. 代码约定
 
@@ -136,9 +155,9 @@
 原预案（commands.rs 按业务域拆为 commands/ 目录）已于 v1.16.0 执行：机械搬移不改函数体，
 `mod.rs` 持共享辅助并以 `pub(crate) use` re-export，lib.rs 以域全路径注册
 （tauri 命令宏按定义模块解析）。现行布局见 §1/§2；后续技术债挂起项
-（金额整数分、服务端分页、前端大版本升级轨道）统一记录在 [ROADMAP](ROADMAP.md)
+（服务端分页、前端大版本升级轨道）统一记录在 [ROADMAP](ROADMAP.md)
 「技术债与升级轨道」。
 
 ---
 
-*最后更新：2026-11-20（对应 V1.17.0，后端 105 + 前端 90 测试）*
+*最后更新：2026-11-20（对应 V1.18.0，后端 113 + 前端 98 测试）*

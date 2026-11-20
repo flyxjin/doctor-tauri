@@ -45,6 +45,7 @@ import {
   getAppSettings,
 } from '@/api/tauri';
 import { formatError } from '@/utils/formatError';
+import { formatCents } from '@/utils/money';
 import { invalidateStockData } from '@/utils/cacheInvalidation';
 import {
   EXPIRY_WARN_DAYS,
@@ -134,14 +135,16 @@ export default function InventoryPage() {
   // 统计：总品种数（按药材去重）、低库存数、零库存数、总价值
   const stats = useMemo(() => {
     const list = data ?? [];
-    const totalValue = list.reduce((sum, i) => sum + i.quantity * i.price, 0);
+    const totalValueCents = Math.round(
+      list.reduce((sum, i) => sum + i.quantity * i.price_cents, 0),
+    );
     let lowCount = 0;
     let zeroCount = 0;
     for (const [, s] of medicineSummary) {
       if (s.totalQty <= 0) zeroCount++;
       else if (s.totalQty <= s.minStock) lowCount++;
     }
-    return { totalKinds: medicineSummary.size, lowCount, zeroCount, totalValue };
+    return { totalKinds: medicineSummary.size, lowCount, zeroCount, totalValueCents };
   }, [data, medicineSummary]);
 
   // 近效期批次数（用于筛选标签计数）
@@ -228,8 +231,8 @@ export default function InventoryPage() {
 
   // 行内改价：单价列直接编辑，立即生效并记操作日志
   const priceMutation = useMutation({
-    mutationFn: (vars: { inventoryId: number; price: number }) =>
-      updateInventoryPrice(vars.inventoryId, vars.price),
+    mutationFn: (vars: { inventoryId: number; priceCents: number }) =>
+      updateInventoryPrice(vars.inventoryId, vars.priceCents),
     onSuccess: () => {
       message.success('单价已更新');
       invalidateStockData(queryClient);
@@ -310,8 +313,8 @@ export default function InventoryPage() {
         i.quantity,
         i.unit,
         i.min_stock,
-        i.price.toFixed(2),
-        (i.quantity * i.price).toFixed(2),
+        formatCents(i.price_cents),
+        formatCents(Math.round(i.quantity * i.price_cents)),
         i.notes,
       ]);
     }
@@ -432,24 +435,25 @@ export default function InventoryPage() {
     ...(showXl
       ? [{
           title: '单价',
-          dataIndex: 'price',
-          key: 'price',
+          dataIndex: 'price_cents',
+          key: 'price_cents',
           width: 110,
           align: 'right' as const,
           render: (p: number, record: Inventory) => (
             <InputNumber
-              key={`${record.id}:${record.price}`}
+              key={`${record.id}:${record.price_cents}`}
               size="small"
               min={0}
               step={0.1}
-              defaultValue={Number(p.toFixed(2))}
+              precision={2}
+              defaultValue={p / 100}
               style={{ width: 96 }}
               onBlur={(e) => {
                 const raw = (e.target as HTMLInputElement).value.trim();
                 if (!raw) return;
-                const v = Number(raw);
-                if (!Number.isFinite(v) || Math.abs(v - p) < 0.005) return;
-                priceMutation.mutate({ inventoryId: record.id!, price: v });
+                const cents = Math.round(Number(raw) * 100);
+                if (!Number.isFinite(cents) || cents === p) return;
+                priceMutation.mutate({ inventoryId: record.id!, priceCents: cents });
               }}
             />
           ),
@@ -461,7 +465,8 @@ export default function InventoryPage() {
           key: 'value',
           width: 100,
           align: 'right' as const,
-          render: (_v: unknown, r: Inventory) => `¥${(r.quantity * r.price).toFixed(2)}`,
+          render: (_v: unknown, r: Inventory) =>
+            `¥${formatCents(Math.round(r.quantity * r.price_cents))}`,
         }]
       : []),
     {
@@ -522,12 +527,12 @@ export default function InventoryPage() {
       )}
       {!showXl && (
         <Descriptions.Item label="单价">
-          {`¥${r.price.toFixed(2)}`}
+          {`¥${formatCents(r.price_cents)}`}
         </Descriptions.Item>
       )}
       {!showXxl && (
         <Descriptions.Item label="批次价值">
-          {`¥${(r.quantity * r.price).toFixed(2)}`}
+          {`¥${formatCents(Math.round(r.quantity * r.price_cents))}`}
         </Descriptions.Item>
       )}
       <Descriptions.Item label="备注" span={2}>
@@ -555,19 +560,19 @@ export default function InventoryPage() {
     { title: '数量', dataIndex: 'quantity', key: 'quantity', width: 90, align: 'right' },
     {
       title: '单价',
-      dataIndex: 'price',
-      key: 'price',
+      dataIndex: 'price_cents',
+      key: 'price_cents',
       width: 86,
       align: 'right',
-      render: (p: number | null) => (p != null ? `¥${p.toFixed(2)}` : '-'),
+      render: (p: number | null) => (p != null ? `¥${formatCents(p)}` : '-'),
     },
     {
       title: '金额',
-      dataIndex: 'total_amount',
-      key: 'total_amount',
+      dataIndex: 'total_amount_cents',
+      key: 'total_amount_cents',
       width: 100,
       align: 'right',
-      render: (a: number | null) => (a != null ? `¥${a.toFixed(2)}` : '-'),
+      render: (a: number | null) => (a != null ? `¥${formatCents(a)}` : '-'),
     },
     { title: '操作人', dataIndex: 'operator', key: 'operator', width: 90, ellipsis: true },
     { title: '备注', dataIndex: 'notes', key: 'notes', ellipsis: true },
@@ -639,7 +644,7 @@ export default function InventoryPage() {
         />
         <StatCard
           title="库存总价值"
-          value={stats.totalValue}
+          value={stats.totalValueCents / 100}
           precision={2}
           prefix="¥"
           loading={isLoading}
@@ -926,7 +931,7 @@ export default function InventoryPage() {
               </Text>
               <Text type="secondary">
                 单价：
-                <Text strong>¥{historyTarget.price.toFixed(2)}</Text>
+                <Text strong>¥{formatCents(historyTarget.price_cents)}</Text>
               </Text>
             </Space>
             <Table<InventoryHistory>

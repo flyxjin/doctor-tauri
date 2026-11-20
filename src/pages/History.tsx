@@ -44,6 +44,7 @@ import { PAYMENT_METHODS, paymentLabel } from '@/constants/payment';
 import EmptyState from '@/components/EmptyState';
 import QueryErrorAlert from '@/components/QueryErrorAlert';
 import { formatError } from '@/utils/formatError';
+import { formatCents } from '@/utils/money';
 
 const { RangePicker } = DatePicker;
 const { Title } = Typography;
@@ -86,15 +87,15 @@ export default function HistoryPage() {
 
   // 收款：历史页补收 + 开方后弹窗复用同一表单状态
   const [payTarget, setPayTarget] = useState<PrescriptionWithItems | null>(null);
-  const [payAmount, setPayAmount] = useState<number | null>(null);
+  const [payAmountCents, setPayAmountCents] = useState<number | null>(null);
   const [payMethod, setPayMethod] = useState('cash');
   const [payOperator, setPayOperator] = useState('');
   const [payNotes, setPayNotes] = useState('');
   const payMutation = useMutation({
-    mutationFn: (vars: { id: number; amount: number }) =>
-      recordPayment(vars.id, vars.amount, payMethod, payOperator.trim() || undefined, payNotes.trim() || undefined),
+    mutationFn: (vars: { id: number; amountCents: number }) =>
+      recordPayment(vars.id, vars.amountCents, payMethod, payOperator.trim() || undefined, payNotes.trim() || undefined),
     onSuccess: (_id, vars) => {
-      message.success(`已收款 ¥${vars.amount.toFixed(2)}（${paymentLabel(payMethod)}）`);
+      message.success(`已收款 ¥${formatCents(vars.amountCents)}（${paymentLabel(payMethod)}）`);
       invalidatePaymentRelated();
       setPayTarget(null);
     },
@@ -182,9 +183,9 @@ export default function HistoryPage() {
   // 汇总统计
   const summary = useMemo(() => {
     const list = data ?? [];
-    const totalAmount = list.reduce((s, p) => s + p.total_amount, 0);
+    const totalAmountCents = list.reduce((s, p) => s + p.total_amount_cents, 0);
     const totalItems = list.reduce((s, p) => s + p.items.length, 0);
-    return { count: list.length, totalAmount, totalItems };
+    return { count: list.length, totalAmountCents, totalItems };
   }, [data]);
 
   const deleteMutation = useMutation({
@@ -212,7 +213,7 @@ export default function HistoryPage() {
         p.patient_age ?? '',
         p.diagnosis,
         p.items.length,
-        p.total_amount.toFixed(2),
+        formatCents(p.total_amount_cents),
         p.created_by,
         p.created_at ?? '',
       ]);
@@ -303,13 +304,13 @@ export default function HistoryPage() {
     },
     {
       title: '金额',
-      dataIndex: 'total_amount',
-      key: 'total_amount',
+      dataIndex: 'total_amount_cents',
+      key: 'total_amount_cents',
       width: 110,
       align: 'right' as const,
       render: (v: number) => (
         <Tag color="blue" style={{ borderRadius: 4 }}>
-          ¥{v.toFixed(2)}
+          ¥{formatCents(v)}
         </Tag>
       ),
     },
@@ -375,7 +376,7 @@ export default function HistoryPage() {
                 icon={<WalletOutlined />}
                 onClick={() => {
                   setPayTarget(record);
-                  setPayAmount(record.total_amount);
+                  setPayAmountCents(record.total_amount_cents);
                   setPayMethod('cash');
                   setPayOperator('');
                   setPayNotes('');
@@ -428,7 +429,7 @@ export default function HistoryPage() {
             title="确认删除该处方？"
             description={
               record.payment_id
-                ? `该处方已收款 ¥${record.total_amount.toFixed(2)}，删除将同时作废收款记录（请线下退款）并回扣库存，不可撤销`
+                ? `该处方已收款 ¥${formatCents(record.total_amount_cents)}，删除将同时作废收款记录（请线下退款）并回扣库存，不可撤销`
                 : '将回扣库存，此操作不可撤销'
             }
             onConfirm={() => deleteMutation.mutate(record.id!)}
@@ -451,19 +452,19 @@ export default function HistoryPage() {
     { title: '单位', dataIndex: 'unit', key: 'unit', width: 80 },
     {
       title: '单价',
-      dataIndex: 'price',
-      key: 'price',
+      dataIndex: 'price_cents',
+      key: 'price_cents',
       width: 100,
       align: 'right',
-      render: (p: number) => `¥${p.toFixed(2)}`,
+      render: (p: number) => `¥${formatCents(p)}`,
     },
     {
       title: '金额',
-      dataIndex: 'amount',
-      key: 'amount',
+      dataIndex: 'amount_cents',
+      key: 'amount_cents',
       width: 110,
       align: 'right',
-      render: (a: number) => `¥${a.toFixed(2)}`,
+      render: (a: number) => `¥${formatCents(a)}`,
     },
   ];
 
@@ -480,7 +481,7 @@ export default function HistoryPage() {
         <Statistic title="总味数" value={summary.totalItems} loading={isLoading} />
         <Statistic
           title="总金额"
-          value={summary.totalAmount}
+          value={summary.totalAmountCents / 100}
           precision={2}
           prefix="¥"
           loading={isLoading}
@@ -660,7 +661,7 @@ export default function HistoryPage() {
               </Descriptions.Item>
               <Descriptions.Item label="总金额" span={1}>
                 <Tag color="blue" style={{ borderRadius: 4 }}>
-                  ¥{detail.total_amount.toFixed(2)}
+                  ¥{formatCents(detail.total_amount_cents)}
                 </Tag>
               </Descriptions.Item>
               <Descriptions.Item label="诊断" span={2}>
@@ -689,7 +690,7 @@ export default function HistoryPage() {
                   <Table.Summary.Cell index={2} />
                   <Table.Summary.Cell index={3} />
                   <Table.Summary.Cell index={4} align="right">
-                    ¥{rows.reduce((s, r) => s + r.amount, 0).toFixed(2)}
+                    ¥{formatCents(rows.reduce((s, r) => s + r.amount_cents, 0))}
                   </Table.Summary.Cell>
                 </Table.Summary.Row>
               )}
@@ -712,20 +713,20 @@ export default function HistoryPage() {
             type="primary"
             loading={payMutation.isPending}
             onClick={() => {
-              const due = payTarget?.total_amount ?? 0;
+              const due = payTarget?.total_amount_cents ?? 0;
               // 0 元收款会让后端「待收」判定误以为已结清，且超过应收属录入错误，前端先拦
-              if (payAmount === null || !Number.isFinite(payAmount) || payAmount <= 0) {
+              if (payAmountCents === null || !Number.isFinite(payAmountCents) || payAmountCents <= 0) {
                 message.error('收款金额必须大于 0');
                 return;
               }
-              if (payAmount > due + 0.01) {
-                message.error(`实收金额不能超过应收金额 ¥${due.toFixed(2)}`);
+              if (payAmountCents > due) {
+                message.error(`实收金额不能超过应收金额 ¥${formatCents(due)}`);
                 return;
               }
-              payMutation.mutate({ id: payTarget!.id!, amount: payAmount });
+              payMutation.mutate({ id: payTarget!.id!, amountCents: payAmountCents });
             }}
           >
-            确认收款 ¥{(payAmount ?? 0).toFixed(2)}
+            确认收款 ¥{formatCents(payAmountCents ?? 0)}
           </Button>,
         ]}
         width={420}
@@ -733,7 +734,7 @@ export default function HistoryPage() {
         <Descriptions column={1} size="small" style={{ marginBottom: 12 }}>
           <Descriptions.Item label="患者">{payTarget?.patient_name || '—'}</Descriptions.Item>
           <Descriptions.Item label="应收金额">
-            ¥{payTarget?.total_amount.toFixed(2) ?? '0.00'}
+            ¥{formatCents(payTarget?.total_amount_cents ?? 0)}
           </Descriptions.Item>
         </Descriptions>
         <Form layout="vertical">
@@ -742,8 +743,9 @@ export default function HistoryPage() {
               min={0.01}
               max={1_000_000}
               step={0.01}
-              value={payAmount}
-              onChange={(v) => setPayAmount(v)}
+              precision={2}
+              value={payAmountCents == null ? null : payAmountCents / 100}
+              onChange={(v) => setPayAmountCents(v == null ? null : Math.round(Number(v) * 100))}
               style={{ width: '100%' }}
               addonAfter="元"
             />
@@ -792,7 +794,7 @@ export default function HistoryPage() {
           <Alert
             type="warning"
             showIcon
-            message={`将作废 ${voidTarget?.patient_name || '该患者'} 的收款 ¥${(voidTarget?.total_amount ?? 0).toFixed(2)}`}
+            message={`将作废 ${voidTarget?.patient_name || '该患者'} 的收款 ¥${formatCents(voidTarget?.total_amount_cents ?? 0)}`}
             description="作废后处方回到「待收」，可重新收款修正金额；作废记录保留用于对账，作废原因必填。线下退款请自行与患者结清。"
           />
           <Input
@@ -834,16 +836,16 @@ export default function HistoryPage() {
           </Button>
           {settlement && (
             <>
-              <Tag color="green">已收 {settlement.received_count} 笔 · ¥{settlement.received_total.toFixed(2)}</Tag>
+              <Tag color="green">已收 {settlement.received_count} 笔 · ¥{formatCents(settlement.received_total_cents)}</Tag>
               {settlement.pending_count > 0 && (
-                <Tag color="orange">待收 {settlement.pending_count} 笔 · ¥{settlement.pending_total.toFixed(2)}</Tag>
+                <Tag color="orange">待收 {settlement.pending_count} 笔 · ¥{formatCents(settlement.pending_total_cents)}</Tag>
               )}
               {settlement.voided_count > 0 && (
-                <Tag color="red">作废 {settlement.voided_count} 笔 · ¥{settlement.voided_total.toFixed(2)}</Tag>
+                <Tag color="red">作废 {settlement.voided_count} 笔 · ¥{formatCents(settlement.voided_total_cents)}</Tag>
               )}
               {settlement.by_method.map((m) => (
                 <Tag key={m.method} color="blue">
-                  {paymentLabel(m.method)} {m.count} 笔 · ¥{m.total_amount.toFixed(2)}
+                  {paymentLabel(m.method)} {m.count} 笔 · ¥{formatCents(m.total_amount_cents)}
                 </Tag>
               ))}
             </>
@@ -859,7 +861,7 @@ export default function HistoryPage() {
           columns={[
             { title: '处方号', dataIndex: 'prescription_id', key: 'prescription_id', width: 80 },
             { title: '患者', dataIndex: 'patient_name', key: 'patient_name' },
-            { title: '金额', dataIndex: 'amount', key: 'amount', width: 90, align: 'right' as const, render: (v: number) => `¥${v.toFixed(2)}` },
+            { title: '金额', dataIndex: 'amount_cents', key: 'amount_cents', width: 90, align: 'right' as const, render: (v: number) => `¥${formatCents(v)}` },
             { title: '方式', dataIndex: 'method', key: 'method', width: 70, render: (m: string) => paymentLabel(m) },
             { title: '收款人', dataIndex: 'operator', key: 'operator', width: 90 },
             { title: '时间', dataIndex: 'paid_at', key: 'paid_at', width: 160 },

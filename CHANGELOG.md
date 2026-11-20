@@ -2,6 +2,41 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/) 规范。
 
+## [1.18.0] - 2026-11-20 — 金额全面改为整数分存储与传输（迁移 018）
+
+### 变更（数据层）
+
+- **迁移 018：金额列重建为 INTEGER 分** — 6 张表 8 个金额列改为整数分：
+  `inventory.price`、`prescription_items.price/amount`、`prescriptions.total_amount`、
+  `inventory_history.price/total_amount`、`payments.amount`、
+  `prescription_item_batches.price`。迁移按 `ROUND(x * 100)` 换算；
+  `inventory_history` 的两列**保留 NULL 语义**（历史无价记录不折算为 0）。
+- **迁移机制支持临时关闭外键** — 迁移文件首行标记 `-- @foreign_keys=off` 时，
+  `run_migrations` 在事务外 `PRAGMA foreign_keys=OFF`，提交前执行
+  `PRAGMA foreign_key_check`，通过后恢复 `ON`；表重建不再被外键引用阻断。
+- **迁移前自动备份** — 执行 018 前通过 `VACUUM INTO` 生成
+  `pre_migration_018_<时间戳>.db`；迁移失败时保留该文件供人工回滚。
+
+### 变更（应用层）
+
+- **Rust 侧统一 `Cents = i64`** — 模型字段改为 `*_cents`；金额计算只在
+  `cents_mul(quantity, price_cents)` 做一次四舍五入，统计聚合在 SQL 内取整；
+  IPC 参数 `record_payment.amount_cents`、`update_inventory_price.price_cents`。
+- **前端统一整数分** — `types` 与 `api/tauri.ts` 改用 `*_cents`；各页面展示走
+  `formatCents`，表单/CSV 边界用 `parseYuanToCents`；演示 mock 内部同样以分记账。
+- **数量与阈值不变** — `quantity`、`min_stock` 仍为 `REAL`（克数 / 阈值，非金额）。
+
+### 升级提示
+
+- 本版本数据库**不可逆**：升级后旧版本无法正确读取整数分金额。降级前请先用
+  `pre_migration_018_*.db` 备份恢复数据库。
+- 建议升级前手动创建一次完整备份（迁移流程自身也会生成上述自动备份）。
+
+### 验证
+
+- `cargo test`：113 passed（含迁移重建、`ROUND` 换算、外键检查与逐表金额比对 fixture）；
+- `npx tsc --noEmit`：0 error；`npx eslint src`：0 error；`npx vitest run`：11 个文件 98 passed。
+
 ## [1.17.1] - 2026-11-20 — 版本号同步覆盖 lockfile + 版本/文档漂移对齐（无用户可见行为变化）
 
 ### 工程维护

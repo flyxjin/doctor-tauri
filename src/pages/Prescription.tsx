@@ -45,6 +45,7 @@ import { aggregateInventory } from '@/utils/inventory';
 import { checkAllergy } from '@/utils/allergy';
 import { parseDefaultDosage } from '@/utils/dosage';
 import { setUnsavedChanges } from '@/utils/unsavedGuard';
+import { formatCents } from '@/utils/money';
 import type { Medicine, Patient, PrescriptionItem, PrescriptionWithItems } from '@/types';
 import type { PrescriptionTemplate } from '@/services/templateService';
 import { PRESCRIPTION_COPY_KEY } from '@/constants/prescription';
@@ -214,8 +215,8 @@ export default function PrescriptionPage() {
           medicine_name: string;
           quantity: number;
           unit: string;
-          price: number;
-          amount: number;
+          price_cents: number;
+          amount_cents: number;
         }>;
       };
       form.setFieldsValue({
@@ -234,8 +235,8 @@ export default function PrescriptionPage() {
           medicine_name: i.medicine_name,
           quantity: i.quantity,
           unit: i.unit,
-          price: i.price,
-          amount: Number((i.quantity * i.price).toFixed(2)),
+          price_cents: i.price_cents,
+          amount_cents: Math.round(i.quantity * i.price_cents),
         })),
       );
       setCreatedDate(dayjs());
@@ -281,8 +282,8 @@ export default function PrescriptionPage() {
     enabled: names.length >= 2,
   });
 
-  const totalAmount = useMemo(
-    () => items.reduce((sum, i) => sum + i.amount, 0),
+  const totalAmountCents = useMemo(
+    () => items.reduce((sum, i) => sum + i.amount_cents, 0),
     [items],
   );
   // 帖数联动：合计金额与库存校验均按 单帖用量 × 帖数 计算
@@ -297,8 +298,8 @@ export default function PrescriptionPage() {
       invalidatePrescriptionData(queryClient);
       setLastCreatedId(id);
       // 保存成功后直接进入收款流程（可跳过，历史页可补收）
-      setPaymentModal({ id, amount: vars.total_amount });
-      setPayAmount(vars.total_amount);
+      setPaymentModal({ id, amountCents: vars.total_amount_cents });
+      setPayAmountCents(vars.total_amount_cents);
       setPayOperator(form.getFieldValue('created_by') ?? '');
       // 重置
       form.resetFields();
@@ -330,7 +331,7 @@ export default function PrescriptionPage() {
       return;
     }
     const inv = inventoryMap.get(mid);
-    const price = inv?.price ?? 0;
+    const priceCents = inv?.priceCents ?? 0;
     const unit = inv?.unit ?? 'g';
     // 从药材 dosage 字段解析推荐起始用量（如"3-9g"取 3），无法解析时回退 10
     const quantity = parseDefaultDosage(m.dosage) ?? 10;
@@ -341,8 +342,8 @@ export default function PrescriptionPage() {
         medicine_name: m.name,
         quantity,
         unit,
-        price,
-        amount: Number((quantity * price).toFixed(2)),
+        price_cents: priceCents,
+        amount_cents: Math.round(quantity * priceCents),
       },
     ]);
   };
@@ -381,15 +382,15 @@ export default function PrescriptionPage() {
           if (!medicine.id || existingIds.has(medicine.id)) continue;
           const mid = medicine.id;
           const inv = inventoryMap.get(mid);
-          const price = inv?.price ?? 0;
+          const priceCents = inv?.priceCents ?? 0;
           const unit = inv?.unit ?? 'g';
           additions.push({
             medicine_id: mid,
             medicine_name: medicine.name,
             quantity,
             unit,
-            price,
-            amount: Number((quantity * price).toFixed(2)),
+            price_cents: priceCents,
+            amount_cents: Math.round(quantity * priceCents),
           });
           existingIds.add(mid);
         }
@@ -408,12 +409,12 @@ export default function PrescriptionPage() {
     }
   };
 
-  const updateItem = (index: number, field: 'quantity' | 'price', value: number) => {
+  const updateItem = (index: number, field: 'quantity' | 'price_cents', value: number) => {
     setItems((prev) =>
       prev.map((it, i) => {
         if (i !== index) return it;
         const next = { ...it, [field]: value };
-        next.amount = Number((next.quantity * next.price).toFixed(2));
+        next.amount_cents = Math.round(next.quantity * next.price_cents);
         return next;
       }),
     );
@@ -495,12 +496,7 @@ export default function PrescriptionPage() {
         usage_method: record.usage_method ?? '',
         follow_up_days: record.follow_up_days ?? undefined,
       });
-      setItems(
-        record.items.map((i) => ({
-          ...i,
-          amount: Number((i.quantity * i.price).toFixed(2)),
-        })),
-      );
+      setItems(record.items.map((i) => ({ ...i })));
       setCreatedDate(dayjs());
       setLastCreatedId(null);
       const matchedPatient = (patients ?? []).find((p) => p.name === record.patient_name);
@@ -524,16 +520,16 @@ export default function PrescriptionPage() {
   const [saveTplOpen, setSaveTplOpen] = useState(false);
   const [saveTplName, setSaveTplName] = useState('');
   // 收款弹窗（保存成功后自动弹出；历史页可补收）
-  const [paymentModal, setPaymentModal] = useState<{ id: number; amount: number } | null>(null);
-  const [payAmount, setPayAmount] = useState<number | null>(null);
+  const [paymentModal, setPaymentModal] = useState<{ id: number; amountCents: number } | null>(null);
+  const [payAmountCents, setPayAmountCents] = useState<number | null>(null);
   const [payMethod, setPayMethod] = useState('cash');
   const [payOperator, setPayOperator] = useState('');
   const [payNotes, setPayNotes] = useState('');
   const payMutation = useMutation({
-    mutationFn: (vars: { id: number; amount: number }) =>
-      recordPayment(vars.id, vars.amount, payMethod, payOperator.trim() || undefined, payNotes.trim() || undefined),
+    mutationFn: (vars: { id: number; amountCents: number }) =>
+      recordPayment(vars.id, vars.amountCents, payMethod, payOperator.trim() || undefined, payNotes.trim() || undefined),
     onSuccess: (_id, vars) => {
-      message.success(`已收款 ¥${vars.amount.toFixed(2)}（${paymentLabel(payMethod)}）`);
+      message.success(`已收款 ¥${formatCents(vars.amountCents)}（${paymentLabel(payMethod)}）`);
       queryClient.invalidateQueries({ queryKey: ['prescriptions'] });
       queryClient.invalidateQueries({ queryKey: ['patient-prescriptions'] });
       // 收款影响日结/看板/统计口径，与 History 页保持一致的失效范围
@@ -628,10 +624,10 @@ export default function PrescriptionPage() {
         dosage_count: Math.min(999, Math.max(1, Math.round(values.dosage_count ?? 1))),
         usage_method: (values.usage_method ?? '').trim(),
         follow_up_days: values.follow_up_days ?? null,
-        total_amount: Number((totalAmount * dosageCount).toFixed(2)),
+        total_amount_cents: totalAmountCents * dosageCount,
         created_by: values.created_by ?? '',
         created_at: createdDate.format('YYYY-MM-DD HH:mm:ss'),
-        items: items.map((i) => ({ ...i, amount: Number(i.amount.toFixed(2)) })),
+        items,
       });
     } catch {
       // 表单校验失败
@@ -700,25 +696,26 @@ export default function PrescriptionPage() {
     { title: '单位', dataIndex: 'unit', key: 'unit', width: 70 },
     {
       title: '单价',
-      dataIndex: 'price',
-      key: 'price',
+      dataIndex: 'price_cents',
+      key: 'price_cents',
       width: 110,
       render: (p: number, _r, index) => (
         <InputNumber
           min={0}
           step={0.01}
-          value={p}
-          onChange={(v) => updateItem(index, 'price', Number(v ?? 0))}
+          precision={2}
+          value={p / 100}
+          onChange={(v) => updateItem(index, 'price_cents', Math.round(Number(v ?? 0) * 100))}
         />
       ),
     },
     {
       title: '金额',
-      dataIndex: 'amount',
-      key: 'amount',
+      dataIndex: 'amount_cents',
+      key: 'amount_cents',
       width: 100,
       align: 'right',
-      render: (a: number) => `¥${a.toFixed(2)}`,
+      render: (a: number) => `¥${formatCents(a)}`,
     },
     {
       title: '',
@@ -986,7 +983,7 @@ export default function PrescriptionPage() {
                       title={r.usage_method || '水煎服'}
                     >
                       #{r.id} · {dayjs(r.created_at).format('MM-DD')} · {r.items.length}味 · ¥
-                      {r.total_amount.toFixed(2)}
+                      {formatCents(r.total_amount_cents)}
                       {r.diagnosis ? ` · ${r.diagnosis.slice(0, 10)}` : ''}
                     </Button>
                   ))}
@@ -1006,8 +1003,8 @@ export default function PrescriptionPage() {
             locale={{ emptyText: <EmptyState title="请添加药材到处方" /> }}
             footer={() => (
               <div style={{ textAlign: 'right', fontWeight: 600 }}>
-                合计（单剂 ¥{totalAmount.toFixed(2)} × {dosageCount} 帖）：
-                <Text type="danger">¥{(totalAmount * dosageCount).toFixed(2)}</Text>
+                合计（单剂 ¥{formatCents(totalAmountCents)} × {dosageCount} 帖）：
+                <Text type="danger">¥{formatCents(totalAmountCents * dosageCount)}</Text>
               </div>
             )}
           />
@@ -1106,19 +1103,19 @@ export default function PrescriptionPage() {
             type="primary"
             loading={payMutation.isPending}
             onClick={() => {
-              const due = paymentModal?.amount ?? 0;
-              if (payAmount === null || !Number.isFinite(payAmount) || payAmount <= 0) {
+              const due = paymentModal?.amountCents ?? 0;
+              if (payAmountCents === null || !Number.isFinite(payAmountCents) || payAmountCents <= 0) {
                 message.error('收款金额必须大于 0');
                 return;
               }
-              if (payAmount > due + 0.01) {
-                message.error(`实收金额不能超过应收金额 ¥${due.toFixed(2)}`);
+              if (payAmountCents > due) {
+                message.error(`实收金额不能超过应收金额 ¥${formatCents(due)}`);
                 return;
               }
-              payMutation.mutate({ id: paymentModal!.id, amount: payAmount });
+              payMutation.mutate({ id: paymentModal!.id, amountCents: payAmountCents });
             }}
           >
-            确认收款 ¥{(payAmount ?? 0).toFixed(2)}
+            确认收款 ¥{formatCents(payAmountCents ?? 0)}
           </Button>,
         ]}
         width={420}
@@ -1129,8 +1126,9 @@ export default function PrescriptionPage() {
               min={0.01}
               max={1_000_000}
               step={0.01}
-              value={payAmount}
-              onChange={(v) => setPayAmount(v)}
+              precision={2}
+              value={payAmountCents == null ? null : payAmountCents / 100}
+              onChange={(v) => setPayAmountCents(v == null ? null : Math.round(Number(v) * 100))}
               style={{ width: '100%' }}
               addonAfter="元"
             />

@@ -39,8 +39,8 @@ export function useCopyToPrescription(onClose?: () => void) {
         medicine_name: i.medicine_name,
         quantity: i.quantity,
         unit: i.unit,
-        price: i.price,
-        amount: Number((i.quantity * i.price).toFixed(2)),
+        price_cents: i.price_cents,
+        amount_cents: Math.round(i.quantity * i.price_cents),
       })),
     };
     sessionStorage.setItem(PRESCRIPTION_COPY_KEY, JSON.stringify(payload));

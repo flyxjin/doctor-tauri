@@ -79,13 +79,13 @@ export async function adjustStock(
   });
 }
 
-/** 修改单个库存批次单价（库存页行内改价），记操作日志 */
+/** 修改单个库存批次单价（整数分；库存页行内改价），记操作日志 */
 export async function updateInventoryPrice(
   inventoryId: number,
-  price: number,
+  priceCents: number,
   operator?: string,
 ): Promise<void> {
-  return invoke<void>('update_inventory_price', { inventoryId, price, operator });
+  return invoke<void>('update_inventory_price', { inventoryId, priceCents, operator });
 }
 
 /**
@@ -350,17 +350,17 @@ export async function openUninstallPanel(): Promise<void> {
 
 // ==================== 收款与日结 ====================
 
-/** 记录收款（一个处方一条收款记录；重复调用为修改金额/方式） */
+/** 记录收款（一个处方一条收款记录；重复调用为修改金额/方式；金额为整数分） */
 export async function recordPayment(
   prescriptionId: number,
-  amount: number,
+  amountCents: number,
   method: string,
   operator?: string,
   notes?: string,
 ): Promise<number> {
   return invoke<number>('record_payment', {
     prescriptionId,
-    amount,
+    amountCents,
     method,
     operator,
     notes,

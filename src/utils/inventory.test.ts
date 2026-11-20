@@ -15,7 +15,7 @@ function makeInventory(overrides: Partial<Inventory> & { medicine_id: number }):
     batch_no: 'B1',
     quantity: 100,
     unit: 'g',
-    price: 0.5,
+    price_cents: 50,
     min_stock: 50,
     medicine_name: '甘草',
     category: '补益药',
@@ -98,7 +98,7 @@ describe('aggregateInventory', () => {
     expect(map.get(1)?.totalQty).toBe(100);
     expect(map.get(1)?.minStock).toBe(50);
     expect(map.get(1)?.name).toBe('甘草');
-    expect(map.get(1)?.price).toBe(0.5);
+    expect(map.get(1)?.priceCents).toBe(50);
     expect(map.get(1)?.unit).toBe('g');
   });
 
@@ -123,13 +123,13 @@ describe('aggregateInventory', () => {
     expect(map.get(1)?.minStock).toBe(30);
   });
 
-  it('首批次 price/unit 用于聚合结果（开方取默认价格口径）', () => {
+  it('首批次 price_cents/unit 用于聚合结果（开方取默认价格口径）', () => {
     const list = [
-      makeInventory({ medicine_id: 1, batch_no: 'B1', price: 0.5, unit: 'g' }),
-      makeInventory({ medicine_id: 1, batch_no: 'B2', price: 0.8, unit: 'kg' }),
+      makeInventory({ medicine_id: 1, batch_no: 'B1', price_cents: 50, unit: 'g' }),
+      makeInventory({ medicine_id: 1, batch_no: 'B2', price_cents: 80, unit: 'kg' }),
     ];
     const map = aggregateInventory(list);
-    expect(map.get(1)?.price).toBe(0.5);
+    expect(map.get(1)?.priceCents).toBe(50);
     expect(map.get(1)?.unit).toBe('g');
   });
 

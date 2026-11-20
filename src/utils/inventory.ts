@@ -41,8 +41,8 @@ export interface MedicineSummary {
   name: string;
   /** 分类 */
   category: string;
-  /** 首批次单价（用于开方时取默认价格） */
-  price: number;
+  /** 首批次单价（整数分，用于开方时取默认价格） */
+  priceCents: number;
   /** 首批次单位 */
   unit: string;
 }
@@ -52,7 +52,7 @@ export interface MedicineSummary {
  *
  * - totalQty：所有批次数量之和
  * - minStock：所有批次的最低值（最严格的预警阈值）
- * - price/unit：首批次（inventory 顺序）的值，用于开方时取默认价格
+ * - priceCents/unit：首批次（inventory 顺序）的值，用于开方时取默认价格
  */
 export function aggregateInventory(list: Inventory[]): Map<number, MedicineSummary> {
   const map = new Map<number, MedicineSummary>();
@@ -67,7 +67,7 @@ export function aggregateInventory(list: Inventory[]): Map<number, MedicineSumma
         minStock: i.min_stock,
         name: i.medicine_name ?? '',
         category: i.category ?? '',
-        price: i.price,
+        priceCents: i.price_cents,
         unit: i.unit,
       });
     }

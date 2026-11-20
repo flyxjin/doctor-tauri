@@ -5,6 +5,7 @@
 
 import { paymentLabel } from '@/constants/payment';
 import { printHtmlInIframe } from '@/utils/print';
+import { formatCents } from '@/utils/money';
 import type { AppSetting, DailySettlement } from '@/types';
 
 export interface ClinicHeader {
@@ -29,7 +30,8 @@ function esc(s: string): string {
     .replace(/'/g, '&#x27;');
 }
 
-const money = (v: number) => `¥${v.toFixed(2)}`;
+/** 金额入参为整数分 */
+const money = (cents: number) => `¥${formatCents(cents)}`;
 
 /** 构建日结单打印 HTML */
 export function buildSettlementHtml(settlement: DailySettlement, clinic: ClinicHeader): string {
@@ -39,7 +41,7 @@ export function buildSettlementHtml(settlement: DailySettlement, clinic: ClinicH
         <td class="c">${idx + 1}</td>
         <td class="c">#${i.prescription_id}</td>
         <td>${esc(i.patient_name || '—')}</td>
-        <td class="r">${money(i.amount)}</td>
+        <td class="r">${money(i.amount_cents)}</td>
         <td class="c">${esc(paymentLabel(i.method))}</td>
         <td class="c">${esc(i.operator || '—')}</td>
         <td class="c">${esc(i.paid_at || '—')}</td>
@@ -51,7 +53,7 @@ export function buildSettlementHtml(settlement: DailySettlement, clinic: ClinicH
     .map(
       (m) =>
         `<tr><td>${esc(paymentLabel(m.method))}</td><td class="c">${m.count} 笔</td><td class="r">${money(
-          m.total_amount,
+          m.total_amount_cents,
         )}</td></tr>`,
     )
     .join('');
@@ -97,21 +99,21 @@ export function buildSettlementHtml(settlement: DailySettlement, clinic: ClinicH
   <div class="summary">
     <div class="box">
       <div class="label">已收（有效收款）</div>
-      <div class="num green">${money(settlement.received_total)} · ${settlement.received_count} 笔</div>
+      <div class="num green">${money(settlement.received_total_cents)} · ${settlement.received_count} 笔</div>
     </div>
     <div class="box">
       <div class="label">待收（未收 / 已作废待补收）</div>
-      <div class="num orange">${money(settlement.pending_total)} · ${settlement.pending_count} 笔</div>
+      <div class="num orange">${money(settlement.pending_total_cents)} · ${settlement.pending_count} 笔</div>
     </div>
     <div class="box">
       <div class="label">当日作废</div>
-      <div class="num red">${money(settlement.voided_total)} · ${settlement.voided_count} 笔</div>
+      <div class="num red">${money(settlement.voided_total_cents)} · ${settlement.voided_count} 笔</div>
     </div>
   </div>
   ${
     settlement.voided_count > 0
       ? `<div class="void-note">当日存在 ${settlement.voided_count} 笔作废收款（合计 ${money(
-          settlement.voided_total,
+          settlement.voided_total_cents,
         )}），作废金额不计入已收；作废原因可在应用内操作日志中追溯。</div>`
       : ''
   }

@@ -29,7 +29,7 @@ const inventoryRows = [
     batch_no: 'B001',
     quantity: 100,
     unit: 'g',
-    price: 0.5,
+    price_cents: 50,
     min_stock: 10,
   },
 ] as unknown as Inventory[];

@@ -7,7 +7,7 @@
 // - 主题色与全局 CSS 变量对齐
 //
 // 用法：
-//   <TrendChart data={data} xKey="date" lines={[{key:'total_amount', name:'销售额', color:'#C8472C'}]} />
+//   <TrendChart data={data} xKey="date" lines={[{key:'total_amount_cents', name:'销售额', color:'#C8472C'}]} />
 
 import { useMemo } from 'react';
 
@@ -63,14 +63,20 @@ export default function TrendChart<T extends object>({
   // 计算每条线的定义域
   const config = useMemo(() => {
     return lines.map((line) => {
-      const values = data.map((d) => Number((d as Record<string, unknown>)[line.key] ?? 0));
+      // 金额列统一以整数分传输，绘图时换算为元，刻度才可读
+      const isCents = line.key.endsWith('_cents');
+      const factor = isCents ? 0.01 : 1;
+      const values = data.map(
+        (d) => Number((d as Record<string, unknown>)[line.key] ?? 0) * factor,
+      );
       const max = values.length > 0 ? Math.max(...values) : 0;
       // 上取整到合适刻度
       const niceMax = max <= 0 ? 1 : niceCeil(max);
       return {
         ...line,
+        factor,
         domain: [0, niceMax] as [number, number],
-        isCurrency: line.key.includes('amount'),
+        isCurrency: isCents || line.key.includes('amount') || line.key.includes('revenue'),
       };
     });
   }, [data, lines]);
@@ -156,7 +162,7 @@ export default function TrendChart<T extends object>({
         {/* 折线与面积 */}
         {config.map((line, lineIdx) => {
           const points = data.map((d, i) => {
-            const v = Number((d as Record<string, unknown>)[line.key] ?? 0);
+            const v = Number((d as Record<string, unknown>)[line.key] ?? 0) * line.factor;
             const x = padding.left + i * xStep;
             const y = padding.top + innerH - scale(v, line.domain, [0, innerH]);
             return { x, y, v };

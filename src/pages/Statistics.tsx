@@ -54,6 +54,7 @@ import EmptyState from '@/components/EmptyState';
 import TrendChart from '@/components/TrendChart';
 import QueryErrorAlert from '@/components/QueryErrorAlert';
 import { useCsvExport } from '@/hooks/useCsvExport';
+import { formatCents } from '@/utils/money';
 
 const { RangePicker } = DatePicker;
 
@@ -95,11 +96,11 @@ export default function StatisticsPage() {
     },
     {
       title: '总金额',
-      dataIndex: 'total_amount',
-      key: 'total_amount',
+      dataIndex: 'total_amount_cents',
+      key: 'total_amount_cents',
       width: 120,
       align: 'right',
-      render: (v: number) => `¥${v.toFixed(2)}`,
+      render: (v: number) => `¥${formatCents(v)}`,
     },
   ];
 
@@ -129,23 +130,23 @@ export default function StatisticsPage() {
     rows.push([`统计区间：${startDate} 至 ${endDate}`]);
     rows.push([
       `处方数：${data?.summary.prescription_count ?? 0}`,
-      `销售总额：${(data?.summary.total_amount ?? 0).toFixed(2)}`,
+      `销售总额：${formatCents(data?.summary.total_amount_cents ?? 0)}`,
       `涉及药材味数：${data?.summary.medicine_kinds ?? 0}`,
-      `客单价：${(data?.summary.avg_amount ?? 0).toFixed(2)}`,
+      `客单价：${formatCents(data?.summary.avg_amount_cents ?? 0)}`,
     ]);
     rows.push([]);
     // 每日趋势明细
     rows.push(['【每日销售趋势】']);
     rows.push(['日期', '处方数', '销售额']);
     for (const t of trend) {
-      rows.push([t.date, t.prescription_count, t.total_amount.toFixed(2)]);
+      rows.push([t.date, t.prescription_count, formatCents(t.total_amount_cents)]);
     }
     rows.push([]);
     // 热销药材 TOP 10
     rows.push(['【热销药材 TOP 10】']);
     rows.push(['排名', '药材', '销售数量', '销售金额']);
     top.forEach((m, i) => {
-      rows.push([i + 1, m.medicine_name, m.total_quantity.toFixed(0), m.total_amount.toFixed(2)]);
+      rows.push([i + 1, m.medicine_name, m.total_quantity.toFixed(0), formatCents(m.total_amount_cents)]);
     });
     await exportCsv(rows);
   };
@@ -170,10 +171,10 @@ export default function StatisticsPage() {
     },
     {
       title: '销售金额',
-      dataIndex: 'total_amount',
-      key: 'total_amount',
+      dataIndex: 'total_amount_cents',
+      key: 'total_amount_cents',
       align: 'right',
-      render: (a: number) => `¥${a.toFixed(2)}`,
+      render: (a: number) => `¥${formatCents(a)}`,
     },
   ];
 
@@ -187,10 +188,10 @@ export default function StatisticsPage() {
     },
     {
       title: '销售额',
-      dataIndex: 'total_amount',
-      key: 'total_amount',
+      dataIndex: 'total_amount_cents',
+      key: 'total_amount_cents',
       align: 'right',
-      render: (a: number) => `¥${a.toFixed(2)}`,
+      render: (a: number) => `¥${formatCents(a)}`,
     },
   ];
 
@@ -241,7 +242,7 @@ export default function StatisticsPage() {
         />
         <StatCard
           title="销售总额"
-          value={data?.summary.total_amount ?? 0}
+          value={(data?.summary.total_amount_cents ?? 0) / 100}
           precision={2}
           prefix="¥"
           loading={isLoading}
@@ -255,7 +256,7 @@ export default function StatisticsPage() {
         />
         <StatCard
           title="客单价"
-          value={data?.summary.avg_amount ?? 0}
+          value={(data?.summary.avg_amount_cents ?? 0) / 100}
           precision={2}
           prefix="¥"
           loading={isLoading}
@@ -292,7 +293,7 @@ export default function StatisticsPage() {
                 height={260}
                 lines={[
                   // 使用 CSS 变量，浅色/深色主题下自动适配
-                  { key: 'total_amount', name: '销售额', color: 'var(--accent-color)' },
+                  { key: 'total_amount_cents', name: '销售额', color: 'var(--accent-color)' },
                   { key: 'prescription_count', name: '处方数', color: 'var(--primary-color)', area: false },
                 ]}
               />

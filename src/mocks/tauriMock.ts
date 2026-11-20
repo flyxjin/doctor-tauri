@@ -27,6 +27,7 @@ import type {
   PrescriptionWithItems,
   StatisticsData,
 } from '@/types';
+import { formatCents } from '@/utils/money';
 
 // ==================== 内存数据库 ====================
 
@@ -34,7 +35,8 @@ import type {
 interface PaymentRecord {
   id: number;
   prescription_id: number;
-  amount: number;
+  /** 收款金额（整数分） */
+  amount_cents: number;
   method: string;
   operator: string;
   notes: string;
@@ -206,7 +208,7 @@ function seedDb(): Db {
         expiry_date: expiry,
         quantity: qty,
         unit: 'g',
-        price: base * (1 + b * 0.08),
+        price_cents: Math.round(base * (1 + b * 0.08) * 100),
         min_stock: 30,
         notes: '',
         created_at: `${daysAgo(120 - i)} 10:00:00`,
@@ -219,8 +221,8 @@ function seedDb(): Db {
         medicine_name: m.name,
         type: '入库',
         quantity: qty + 20,
-        price: base,
-        total_amount: (qty + 20) * base,
+        price_cents: Math.round(base * 100),
+        total_amount_cents: Math.round((qty + 20) * base * 100),
         operator: '库管员',
         notes: '期初入库',
         batch_id: invId,
@@ -267,10 +269,10 @@ function seedDb(): Db {
         usedIdx.add(idx);
         const m = medicines[idx];
         const inv = inventory.find((v) => v.medicine_id === m.id);
-        const price = inv?.price ?? HERB_SEED[idx][11];
+        const priceCents = inv?.price_cents ?? Math.round(HERB_SEED[idx][11] * 100);
         const qty = [6, 9, 10, 12, 15, 20, 30][(day + j) % 7];
-        const amount = Math.round(qty * price * 100) / 100;
-        total += amount;
+        const amountCents = Math.round(qty * priceCents);
+        total += amountCents;
         itemId += 1;
         items.push({
           id: itemId,
@@ -279,19 +281,18 @@ function seedDb(): Db {
           medicine_name: m.name,
           quantity: qty,
           unit: 'g',
-          price,
-          amount,
+          price_cents: priceCents,
+          amount_cents: amountCents,
           batch_id: inv?.id ?? null,
         });
       }
-      total = Math.round(total * 100) / 100;
       prescriptions.push({
         id: prescId,
         patient_name: patient.name!,
         patient_age: patient.age ?? null,
         patient_gender: patient.gender ?? '女',
         diagnosis: DIAGNOSES[(day + k) % DIAGNOSES.length],
-        total_amount: total,
+        total_amount_cents: total,
         created_by: DOCTORS[(day + k) % DOCTORS.length],
         created_at: `${daysAgo(day)} ${String(8 + ((k * 3) % 9)).padStart(2, '0')}:${String((k * 17) % 60).padStart(2, '0')}:00`,
         items,
@@ -302,7 +303,7 @@ function seedDb(): Db {
         payments.push({
           id: payId,
           prescription_id: prescId,
-          amount: total,
+          amount_cents: total,
           method: PAY_METHODS[(day + k) % PAY_METHODS.length],
           operator: DOCTORS[(day + k) % DOCTORS.length],
           notes: '',
@@ -468,15 +469,16 @@ function dashboardData(): DashboardData {
     const dayPs = db.prescriptions.filter((p) => p.created_at.startsWith(d));
     dailyTrend.push({
       date: d,
-      revenue: Math.round(dayPs.reduce((s, p) => s + p.total_amount, 0) * 100) / 100,
+      revenue_cents: dayPs.reduce((s, p) => s + p.total_amount_cents, 0),
       prescription_count: dayPs.length,
     });
   }
   return {
     medicine_count: db.medicines.length,
     prescription_count: db.prescriptions.length,
-    total_stock_value:
-      Math.round(db.inventory.reduce((s, i) => s + i.quantity * i.price, 0) * 100) / 100,
+    total_stock_value_cents: Math.round(
+      db.inventory.reduce((s, i) => s + i.quantity * i.price_cents, 0),
+    ),
     low_stock_count: lowList.length,
     low_stock_list: lowList.slice(0, 20),
     recent_prescriptions: [...db.prescriptions]
@@ -484,7 +486,7 @@ function dashboardData(): DashboardData {
       .slice(0, 10)
       .map(({ items: _items, ...p }) => p),
     today_prescription_count: todays.length,
-    today_revenue: Math.round(todays.reduce((s, p) => s + p.total_amount, 0) * 100) / 100,
+    today_revenue_cents: todays.reduce((s, p) => s + p.total_amount_cents, 0),
     daily_trend: dailyTrend,
     // 今日应复诊：与 commands.rs fetch_follow_ups 同口径——按患者最新一张处方算
     follow_ups: buildFollowUps(),
@@ -530,29 +532,29 @@ function statisticsData(start: string, end: string): StatisticsData {
     const d = p.created_at.slice(0, 10);
     return d >= start && d <= end;
   });
-  const total = Math.round(inRange.reduce((s, p) => s + p.total_amount, 0) * 100) / 100;
+  const total = inRange.reduce((s, p) => s + p.total_amount_cents, 0);
   const byName = new Map<string, { q: number; amt: number }>();
   const byDate = new Map<string, { c: number; amt: number }>();
   for (const p of inRange) {
     for (const it of p.items) {
       const cur = byName.get(it.medicine_name) ?? { q: 0, amt: 0 };
       cur.q += it.quantity;
-      cur.amt += it.amount;
+      cur.amt += it.amount_cents;
       byName.set(it.medicine_name, cur);
     }
     const d = p.created_at.slice(0, 10);
     const cur = byDate.get(d) ?? { c: 0, amt: 0 };
     cur.c += 1;
-    cur.amt += p.total_amount;
+    cur.amt += p.total_amount_cents;
     byDate.set(d, cur);
   }
   const count = inRange.length;
   return {
     summary: {
       prescription_count: count,
-      total_amount: total,
+      total_amount_cents: total,
       medicine_kinds: byName.size,
-      avg_amount: count ? Math.round((total / count) * 100) / 100 : 0,
+      avg_amount_cents: count ? Math.round(total / count) : 0,
     },
     top_medicines: [...byName.entries()]
       .sort((a, b) => b[1].amt - a[1].amt)
@@ -560,14 +562,14 @@ function statisticsData(start: string, end: string): StatisticsData {
       .map(([name, v]) => ({
         medicine_name: name,
         total_quantity: Math.round(v.q * 10) / 10,
-        total_amount: Math.round(v.amt * 100) / 100,
+        total_amount_cents: v.amt,
       })),
     daily_trend: [...byDate.entries()]
       .sort((a, b) => a[0].localeCompare(b[0]))
       .map(([date, v]) => ({
         date,
         prescription_count: v.c,
-        total_amount: Math.round(v.amt * 100) / 100,
+        total_amount_cents: v.amt,
       })),
   };
 }
@@ -637,7 +639,7 @@ const handlers: Record<string, Handler> = {
         existing.quantity += qty;
         if (expiryDate) existing.expiry_date = expiryDate as string;
         if (productionDate) existing.production_date = productionDate as string;
-        pushHistory(mid, name, '入库', qty, existing.price, existing.id!, operator as string | undefined, (notes as string) ?? '');
+        pushHistory(mid, name, '入库', qty, existing.price_cents, existing.id!, operator as string | undefined, (notes as string) ?? '');
       } else {
         const ref = db.inventory.find((v) => v.medicine_id === mid);
         const id = db.nextId.inventory++;
@@ -649,13 +651,13 @@ const handlers: Record<string, Handler> = {
           expiry_date: (expiryDate as string) || null,
           quantity: qty,
           unit: ref?.unit ?? 'g',
-          price: ref?.price ?? 0,
+          price_cents: ref?.price_cents ?? 0,
           min_stock: ref?.min_stock ?? 30,
           notes: '',
           created_at: now(),
           updated_at: now(),
         });
-        pushHistory(mid, name, '入库', qty, ref?.price ?? 0, id, operator as string | undefined, (notes as string) ?? '');
+        pushHistory(mid, name, '入库', qty, ref?.price_cents ?? 0, id, operator as string | undefined, (notes as string) ?? '');
       }
     } else {
       // FEFO 近效期优先
@@ -672,7 +674,7 @@ const handlers: Record<string, Handler> = {
         const deduct = Math.min(b.quantity, remaining);
         b.quantity -= deduct;
         remaining -= deduct;
-        pushHistory(mid, name, '出库', deduct, b.price, b.id!, operator as string | undefined, (notes as string) ?? '手动出库');
+        pushHistory(mid, name, '出库', deduct, b.price_cents, b.id!, operator as string | undefined, (notes as string) ?? '手动出库');
       }
       if (remaining > 0.001) {
         throw new Error(`库存不足：需要 ${qty}，缺口 ${Math.round(remaining * 1000) / 1000}`);
@@ -687,7 +689,7 @@ const handlers: Record<string, Handler> = {
     if (!inv) throw new Error('批次不存在');
     const diff = (targetQuantity as number) - inv.quantity;
     inv.quantity = targetQuantity as number;
-    pushHistory(inv.medicine_id, medicineName(inv.medicine_id), '调整', diff, inv.price, inv.id!, operator as string | undefined, (notes as string) ?? '盘点调整');
+    pushHistory(inv.medicine_id, medicineName(inv.medicine_id), '调整', diff, inv.price_cents, inv.id!, operator as string | undefined, (notes as string) ?? '盘点调整');
     return null;
   },
 
@@ -717,7 +719,7 @@ const handlers: Record<string, Handler> = {
         expiry_date: i.expiry_date!,
         quantity: i.quantity,
         unit: i.unit,
-        price: i.price,
+        price_cents: i.price_cents,
       })) as ExpiringBatch[];
   },
 
@@ -767,7 +769,7 @@ const handlers: Record<string, Handler> = {
         b.quantity -= deduct;
         remaining -= deduct;
         it.batch_id = b.id;
-        pushHistory(it.medicine_id, it.medicine_name, '出库', deduct, b.price, b.id!, inp.created_by, '处方出库');
+        pushHistory(it.medicine_id, it.medicine_name, '出库', deduct, b.price_cents, b.id!, inp.created_by, '处方出库');
       }
     }
     db.prescriptions.push({
@@ -776,7 +778,7 @@ const handlers: Record<string, Handler> = {
       patient_age: inp.patient_age ?? null,
       patient_gender: inp.patient_gender,
       diagnosis: inp.diagnosis,
-      total_amount: inp.total_amount,
+      total_amount_cents: inp.total_amount_cents,
       created_by: inp.created_by,
       created_at: now(),
       follow_up_days: inp.follow_up_days ?? null,
@@ -794,7 +796,7 @@ const handlers: Record<string, Handler> = {
     for (const it of p.items) {
       const batch = db.inventory.find((v) => v.id === it.batch_id);
       if (batch) batch.quantity += it.quantity;
-      pushHistory(it.medicine_id, it.medicine_name, '退库', it.quantity, it.price, it.batch_id ?? 0, '', '删除处方回扣');
+      pushHistory(it.medicine_id, it.medicine_name, '退库', it.quantity, it.price_cents, it.batch_id ?? 0, '', '删除处方回扣');
     }
     db.prescriptions.splice(idx, 1);
     pushLog('DELETE', 'prescription', id as number, '删除处方（回扣库存）');
@@ -829,7 +831,8 @@ const handlers: Record<string, Handler> = {
       }
       const existing = db.medicines.find((m) => m.name === name);
       const qty = Number(r.quantity ?? 0) || 0;
-      const price = Number(r.price ?? 0) || 0;
+      // CSV/模板中的 price 为元，导入边界换算为分
+      const priceCents = Math.round((Number(r.price ?? 0) || 0) * 100);
       if (existing) {
         Object.assign(existing, r, { updated_at: now() });
         updated += 1;
@@ -843,7 +846,7 @@ const handlers: Record<string, Handler> = {
             expiry_date: null,
             quantity: qty,
             unit: r.unit || 'g',
-            price,
+            price_cents: priceCents,
             min_stock: Number(r.min_stock ?? 0) || 0,
             notes: '',
             created_at: now(),
@@ -880,7 +883,7 @@ const handlers: Record<string, Handler> = {
             expiry_date: null,
             quantity: qty,
             unit: r.unit || 'g',
-            price,
+            price_cents: priceCents,
             min_stock: Number(r.min_stock ?? 0) || 0,
             notes: '',
             created_at: now(),
@@ -922,10 +925,10 @@ const handlers: Record<string, Handler> = {
     const rows = p.items
       .map(
         (it, i) =>
-          `<tr><td style='text-align:center'>${i + 1}</td><td>${it.medicine_name}</td><td style='text-align:right'>${it.quantity}</td><td style='text-align:center'>${it.unit}</td><td style='text-align:right'>¥${it.price.toFixed(2)}</td><td style='text-align:right'>¥${it.amount.toFixed(2)}</td></tr>`,
+          `<tr><td style='text-align:center'>${i + 1}</td><td>${it.medicine_name}</td><td style='text-align:right'>${it.quantity}</td><td style='text-align:center'>${it.unit}</td><td style='text-align:right'>¥${formatCents(it.price_cents)}</td><td style='text-align:right'>¥${formatCents(it.amount_cents)}</td></tr>`,
       )
       .join('');
-    return `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>中药处方笺 #${p.id}</title></head><body style="font-family:sans-serif;padding:32px"><h1 style="text-align:center;letter-spacing:8px">中药处方笺</h1><p style="text-align:center;color:#888">处方笺 #${p.id}</p><div style="display:flex;justify-content:space-between;border-bottom:2px solid #333;padding-bottom:8px"><div>患者：${p.patient_name}（${p.patient_gender}${p.patient_age ?? ''}岁）</div><div>开方人：${p.created_by}</div></div><p>诊断：${p.diagnosis}</p><table border="1" cellpadding="6" cellspacing="0" width="100%" style="border-collapse:collapse"><tr><th>序号</th><th>药材</th><th>数量</th><th>单位</th><th>单价</th><th>金额</th></tr>${rows}</table><p style="text-align:right;font-size:18px"><b>合计：<span style="color:#dc2626">¥${p.total_amount.toFixed(2)}</span></b></p></body></html>`;
+    return `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>中药处方笺 #${p.id}</title></head><body style="font-family:sans-serif;padding:32px"><h1 style="text-align:center;letter-spacing:8px">中药处方笺</h1><p style="text-align:center;color:#888">处方笺 #${p.id}</p><div style="display:flex;justify-content:space-between;border-bottom:2px solid #333;padding-bottom:8px"><div>患者：${p.patient_name}（${p.patient_gender}${p.patient_age ?? ''}岁）</div><div>开方人：${p.created_by}</div></div><p>诊断：${p.diagnosis}</p><table border="1" cellpadding="6" cellspacing="0" width="100%" style="border-collapse:collapse"><tr><th>序号</th><th>药材</th><th>数量</th><th>单位</th><th>单价</th><th>金额</th></tr>${rows}</table><p style="text-align:right;font-size:18px"><b>合计：<span style="color:#dc2626">¥${formatCents(p.total_amount_cents)}</span></b></p></body></html>`;
   },
 
   list_patients: ({ keyword }) => {
@@ -968,7 +971,7 @@ const handlers: Record<string, Handler> = {
     const list = db.prescriptions.filter((p) => p.patient_name === name);
     return {
       prescription_count: list.length,
-      total_amount: Math.round(list.reduce((s, p) => s + p.total_amount, 0) * 100) / 100,
+      total_amount_cents: list.reduce((s, p) => s + p.total_amount_cents, 0),
       first_visit: list.length ? list[list.length - 1].created_at.slice(0, 10) : null,
       last_visit: list.length ? list[0].created_at.slice(0, 10) : null,
     };
@@ -1086,14 +1089,19 @@ const handlers: Record<string, Handler> = {
   // install_update 仍刻意抛错（真实系统动作无法在浏览器模拟），其余均可用内存数据演示。
 
   // 单批次改价（库存页行内改价）
-  update_inventory_price: ({ inventoryId, price }) => {
+  update_inventory_price: ({ inventoryId, priceCents }) => {
     const inv = db.inventory.find((v) => v.id === inventoryId);
     if (!inv) throw new Error(`库存批次 id=${inventoryId} 不存在`);
-    const next = Number(price);
+    const next = Number(priceCents);
     if (!Number.isFinite(next) || next < 0) throw new Error('单价不能为负数');
-    inv.price = Math.round(next * 100) / 100;
+    inv.price_cents = Math.round(next);
     inv.updated_at = now();
-    pushLog('UPDATE', 'inventory', inv.id!, `批次改价: ${medicineName(inv.medicine_id)} ¥${inv.price}`);
+    pushLog(
+      'UPDATE',
+      'inventory',
+      inv.id!,
+      `批次改价: ${medicineName(inv.medicine_id)} ¥${formatCents(inv.price_cents)}`,
+    );
     return null;
   },
 
@@ -1106,9 +1114,16 @@ const handlers: Record<string, Handler> = {
       const m = db.medicines.find((x) => x.id === inv.medicine_id);
       return m?.category === cat;
     });
+    // "set" 的 value 是元（边界转换），"percent" 的 value 是百分比（与后端同口径）
+    const setPriceCents = Math.round(val * 100);
     for (const inv of affected) {
-      const next = mode === 'percent' ? inv.price * (1 + val / 100) : val;
-      inv.price = Math.max(0.01, Math.round(next * 100) / 100);
+      if (mode === 'percent') {
+        // 与后端一致：仅调整现有单价 > 0 的批次
+        if (inv.price_cents <= 0) continue;
+        inv.price_cents = Math.max(1, Math.round(inv.price_cents * (1 + val / 100)));
+      } else {
+        inv.price_cents = setPriceCents;
+      }
       inv.updated_at = now();
     }
     pushLog(
@@ -1131,15 +1146,13 @@ const handlers: Record<string, Handler> = {
       const cur = map.get(p.created_by) ?? {
         created_by: p.created_by,
         prescription_count: 0,
-        total_amount: 0,
+        total_amount_cents: 0,
       };
       cur.prescription_count += 1;
-      cur.total_amount += p.total_amount;
+      cur.total_amount_cents += p.total_amount_cents;
       map.set(p.created_by, cur);
     }
-    return [...map.values()]
-      .map((s) => ({ ...s, total_amount: Math.round(s.total_amount * 100) / 100 }))
-      .sort((a, b) => b.total_amount - a.total_amount);
+    return [...map.values()].sort((a, b) => b.total_amount_cents - a.total_amount_cents);
   },
 
   // 应用设置（诊所抬头/效期预警天数/首次向导标记）
@@ -1161,37 +1174,37 @@ const handlers: Record<string, Handler> = {
 
   // ==================== 收款与日结（与 016_payments 迁移 + commands.rs 同口径） ====================
 
-  record_payment: ({ prescriptionId, amount, method, operator, notes }) => {
+  record_payment: ({ prescriptionId, amountCents, method, operator, notes }) => {
     const pid = prescriptionId as number;
     const p = db.prescriptions.find((v) => v.id === pid);
     if (!p) throw new Error(`处方 id=${pid} 不存在`);
     const m = String(method ?? '');
     if (!PAY_METHODS.includes(m)) throw new Error(`未知收款方式: ${m}`);
-    const amt = Math.round(Number(amount) * 100) / 100;
-    // 与后端 record_payment_impl 一致：拒绝 0 元（会被误判为已结清）与超应收，0.01 浮点容差
+    const amt = Math.round(Number(amountCents));
+    // 与后端 record_payment_impl 一致：拒绝 0 元（会被误判为已结清）与超应收
     if (!Number.isFinite(amt) || amt <= 0) throw new Error('收款金额必须大于 0');
-    if (amt > Math.round(p.total_amount * 100) / 100 + 0.01) {
-      throw new Error(`收款金额不能超过应收金额 ¥${p.total_amount.toFixed(2)}`);
+    if (amt > p.total_amount_cents) {
+      throw new Error(`收款金额不能超过应收金额 ¥${formatCents(p.total_amount_cents)}`);
     }
     const existing = db.payments.find((x) => x.prescription_id === pid);
     if (existing) {
       const wasVoid = existing.status === 'void';
       // 修改金额/方式：保留首次 paid_at，避免「补录」把收入挪到别的日结日；
       // 对已作废收款重新录入视为冲正——恢复有效状态并刷新收款时间（作废留痕保留）
-      existing.amount = amt;
+      existing.amount_cents = amt;
       existing.method = m;
       existing.operator = String(operator ?? '');
       existing.notes = String(notes ?? '');
       existing.status = 'ok';
       if (wasVoid) existing.paid_at = now();
-      pushLog('UPDATE', 'payment', existing.id, `修改收款: 处方 #${pid} ¥${amt.toFixed(2)}`);
+      pushLog('UPDATE', 'payment', existing.id, `修改收款: 处方 #${pid} ¥${formatCents(amt)}`);
       return existing.id;
     }
     const id = db.nextId.payment++;
     db.payments.push({
       id,
       prescription_id: pid,
-      amount: amt,
+      amount_cents: amt,
       method: m,
       operator: String(operator ?? ''),
       notes: String(notes ?? ''),
@@ -1201,7 +1214,7 @@ const handlers: Record<string, Handler> = {
       voided_by: '',
       void_reason: '',
     });
-    pushLog('CREATE', 'payment', id, `收款: 处方 #${pid} ¥${amt.toFixed(2)}`);
+    pushLog('CREATE', 'payment', id, `收款: 处方 #${pid} ¥${formatCents(amt)}`);
     return id;
   },
 
@@ -1239,18 +1252,22 @@ const handlers: Record<string, Handler> = {
           payment_id: pay.id,
           prescription_id: pay.prescription_id,
           patient_name: pres?.patient_name ?? '',
-          amount: pay.amount,
+          amount_cents: pay.amount_cents,
           method: pay.method,
           paid_at: pay.paid_at,
           operator: pay.operator,
         };
       })
       .sort((a, b) => b.payment_id - a.payment_id);
-    const byMethodMap = new Map<string, { method: string; count: number; total_amount: number }>();
+    const byMethodMap = new Map<string, { method: string; count: number; total_amount_cents: number }>();
     for (const it of items) {
-      const cur = byMethodMap.get(it.method) ?? { method: it.method, count: 0, total_amount: 0 };
+      const cur = byMethodMap.get(it.method) ?? {
+        method: it.method,
+        count: 0,
+        total_amount_cents: 0,
+      };
       cur.count += 1;
-      cur.total_amount += it.amount;
+      cur.total_amount_cents += it.amount_cents;
       byMethodMap.set(it.method, cur);
     }
     const paidIds = new Set(
@@ -1262,14 +1279,14 @@ const handlers: Record<string, Handler> = {
     const settlement: DailySettlement = {
       date: d,
       received_count: items.length,
-      received_total: Math.round(items.reduce((s, i) => s + i.amount, 0) * 100) / 100,
+      received_total_cents: items.reduce((s, i) => s + i.amount_cents, 0),
       pending_count: pending.length,
-      pending_total: Math.round(pending.reduce((s, p) => s + p.total_amount, 0) * 100) / 100,
+      pending_total_cents: pending.reduce((s, p) => s + p.total_amount_cents, 0),
       voided_count: voided.length,
-      voided_total: Math.round(voided.reduce((s, p) => s + p.amount, 0) * 100) / 100,
-      by_method: [...byMethodMap.values()]
-        .map((v) => ({ ...v, total_amount: Math.round(v.total_amount * 100) / 100 }))
-        .sort((a, b) => b.total_amount - a.total_amount),
+      voided_total_cents: voided.reduce((s, p) => s + p.amount_cents, 0),
+      by_method: [...byMethodMap.values()].sort(
+        (a, b) => b.total_amount_cents - a.total_amount_cents,
+      ),
       items,
     };
     return settlement;
@@ -1332,7 +1349,7 @@ function pushHistory(
   medicineNameStr: string,
   type: string,
   quantity: number,
-  price: number,
+  priceCents: number,
   batchId: number,
   operator: string | undefined,
   notes: string,
@@ -1343,8 +1360,8 @@ function pushHistory(
     medicine_name: medicineNameStr,
     type,
     quantity,
-    price,
-    total_amount: Math.round(quantity * price * 100) / 100,
+    price_cents: priceCents,
+    total_amount_cents: Math.round(quantity * priceCents),
     operator: operator ?? '',
     notes,
     batch_id: batchId,
