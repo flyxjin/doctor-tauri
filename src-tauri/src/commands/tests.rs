@@ -45,6 +45,25 @@ fn test_download_import_template_contains_renshen_huangqi() {
     assert!(csv.contains("name,alias,category,nature,taste,meridian"));
 }
 
+// ---------- CSV 金额列：元 → 整数分严格解析 ----------
+
+#[test]
+fn test_parse_yuan_to_cents_strict() {
+    // 缺省/空值保持可选列默认值 0
+    assert_eq!(parse_yuan_to_cents(&None).unwrap(), 0);
+    assert_eq!(parse_yuan_to_cents(&Some("  ".to_string())).unwrap(), 0);
+    // 整数元 / 一位小数 / 两位小数
+    assert_eq!(parse_yuan_to_cents(&Some("85".to_string())).unwrap(), 8500);
+    assert_eq!(parse_yuan_to_cents(&Some("12.3".to_string())).unwrap(), 1230);
+    assert_eq!(parse_yuan_to_cents(&Some("12.34".to_string())).unwrap(), 1234);
+    assert_eq!(parse_yuan_to_cents(&Some("+0.05".to_string())).unwrap(), 5);
+    // 非法值必须报错，而不是静默归零
+    assert!(parse_yuan_to_cents(&Some("12.345".to_string())).is_err());
+    assert!(parse_yuan_to_cents(&Some("-1".to_string())).is_err());
+    assert!(parse_yuan_to_cents(&Some("abc".to_string())).is_err());
+    assert!(parse_yuan_to_cents(&Some("1e3".to_string())).is_err());
+}
+
 // ---------- MedicineImportRecord 序列化/反序列化（用 serde_json） ----------
 
 #[test]
@@ -147,11 +166,11 @@ fn insert_test_batch(
     batch_no: &str,
     expiry_date: Option<&str>,
     quantity: f64,
-    price: f64,
+    price_cents: Cents,
 ) -> i64 {
     conn.execute(
-            "INSERT INTO inventory (medicine_id, batch_no, expiry_date, quantity, unit, price, min_stock) VALUES (?1,?2,?3,?4,'g',?5,0)",
-            params![medicine_id, batch_no, expiry_date, quantity, price],
+            "INSERT INTO inventory (medicine_id, batch_no, expiry_date, quantity, unit, price_cents, min_stock) VALUES (?1,?2,?3,?4,'g',?5,0)",
+            params![medicine_id, batch_no, expiry_date, quantity, price_cents],
         )
         .expect("插入批次库存失败");
     conn.last_insert_rowid()
@@ -170,7 +189,7 @@ fn test_update_stock_in_creates_inventory_if_absent() {
     // 模拟 update_stock 的内部逻辑（无法直接调用 command 因需 State）
     let tx = conn.unchecked_transaction().unwrap();
     tx.execute(
-            "INSERT INTO inventory (medicine_id, quantity, unit, price, min_stock) VALUES (?1, 0, 'g', 0, 0)",
+            "INSERT INTO inventory (medicine_id, quantity, unit, price_cents, min_stock) VALUES (?1, 0, 'g', 0, 0)",
             params![mid],
         )
         .unwrap();
@@ -192,7 +211,7 @@ fn test_update_stock_out_decrements_quantity() {
     let mid = insert_test_medicine(&conn, "出库测试药材");
     // 先入库 200
     conn.execute(
-            "INSERT INTO inventory (medicine_id, quantity, unit, price, min_stock) VALUES (?1, 200, 'g', 50, 10)",
+            "INSERT INTO inventory (medicine_id, quantity, unit, price_cents, min_stock) VALUES (?1, 200, 'g', 5000, 10)",
             params![mid],
         )
         .unwrap();
@@ -212,7 +231,7 @@ fn test_update_stock_rejects_negative() {
     let conn = db.lock().unwrap();
     let mid = insert_test_medicine(&conn, "负库存测试药材");
     conn.execute(
-            "INSERT INTO inventory (medicine_id, quantity, unit, price, min_stock) VALUES (?1, 50, 'g', 10, 5)",
+            "INSERT INTO inventory (medicine_id, quantity, unit, price_cents, min_stock) VALUES (?1, 50, 'g', 1000, 5)",
             params![mid],
         )
         .unwrap();
@@ -234,14 +253,14 @@ fn test_delete_medicine_rejected_when_history_exists() {
     let conn = db.lock().unwrap();
     let mid = insert_test_medicine(&conn, "有历史药材");
     conn.execute(
-            "INSERT INTO inventory (medicine_id, batch_no, quantity, unit, price, min_stock) VALUES (?1, '初始库存', 50, 'g', 10, 5)",
+            "INSERT INTO inventory (medicine_id, batch_no, quantity, unit, price_cents, min_stock) VALUES (?1, '初始库存', 50, 'g', 1000, 5)",
             params![mid],
         )
         .unwrap();
     let inv_id = conn.last_insert_rowid();
     // 写一条入库历史
     conn.execute(
-            "INSERT INTO inventory_history (medicine_id, medicine_name, type, quantity, price, total_amount, batch_id) VALUES (?1, '有历史药材', '入库', 50, 10, 500, ?2)",
+            "INSERT INTO inventory_history (medicine_id, medicine_name, type, quantity, price_cents, total_amount_cents, batch_id) VALUES (?1, '有历史药材', '入库', 50, 1000, 50000, ?2)",
             params![mid, inv_id],
         )
         .unwrap();
@@ -266,7 +285,7 @@ fn test_create_prescription_transaction_deducts_stock() {
     let conn = db.lock().unwrap();
     let mid = insert_test_medicine(&conn, "处方测试药材");
     conn.execute(
-            "INSERT INTO inventory (medicine_id, quantity, unit, price, min_stock) VALUES (?1, 100, 'g', 20, 10)",
+            "INSERT INTO inventory (medicine_id, quantity, unit, price_cents, min_stock) VALUES (?1, 100, 'g', 2000, 10)",
             params![mid],
         )
         .unwrap();
@@ -291,7 +310,7 @@ fn test_create_prescription_insufficient_stock_aborts() {
     let conn = db.lock().unwrap();
     let mid = insert_test_medicine(&conn, "不足库存处方测试");
     conn.execute(
-            "INSERT INTO inventory (medicine_id, quantity, unit, price, min_stock) VALUES (?1, 10, 'g', 20, 5)",
+            "INSERT INTO inventory (medicine_id, quantity, unit, price_cents, min_stock) VALUES (?1, 10, 'g', 2000, 5)",
             params![mid],
         )
         .unwrap();
@@ -318,7 +337,7 @@ fn test_payment_settlement_and_delete_cascade() {
         let conn = db.lock().unwrap();
         mid = insert_test_medicine(&conn, "收款测试药材");
         conn.execute(
-                "INSERT INTO inventory (medicine_id, quantity, unit, price, min_stock) VALUES (?1, 100, 'g', 10, 5)",
+                "INSERT INTO inventory (medicine_id, quantity, unit, price_cents, min_stock) VALUES (?1, 100, 'g', 1000, 5)",
                 params![mid],
             )
             .unwrap();
@@ -337,7 +356,7 @@ fn test_payment_settlement_and_delete_cascade() {
                 dosage_count: 1,
                 usage_method: String::new(),
                 follow_up_days: None,
-                total_amount: 0.0,
+                total_amount_cents: 0,
                 created_by: "测试医生".to_string(),
                 created_at: None,
             },
@@ -348,8 +367,8 @@ fn test_payment_settlement_and_delete_cascade() {
                 medicine_name: "收款测试药材".to_string(),
                 quantity: 5.0,
                 unit: "g".to_string(),
-                price: 10.0,
-                amount: 50.0,
+                price_cents: 1000,
+                amount_cents: 5000,
                 batch_id: None,
             }],
         };
@@ -362,25 +381,25 @@ fn test_payment_settlement_and_delete_cascade() {
         record_payment_impl(
             &conn,
             pid,
-            48.0,
+            4800,
             "cash".to_string(),
             Some("王药师".to_string()),
             Some("抹零".to_string()),
         )
         .unwrap();
         // 非法方式应被拒绝
-        assert!(record_payment_impl(&conn, pid, 48.0, "bitcoin".to_string(), None, None).is_err());
+        assert!(record_payment_impl(&conn, pid, 4800, "bitcoin".to_string(), None, None).is_err());
 
         let today = chrono::Local::now().format("%Y-%m-%d").to_string();
         let settlement = get_daily_settlement_impl(&conn, today).unwrap();
         assert_eq!(settlement.received_count, 1);
-        assert_eq!(settlement.received_total, 48.0);
+        assert_eq!(settlement.received_total_cents, 4800);
         assert_eq!(settlement.pending_count, 0);
         assert_eq!(settlement.items.len(), 1);
         assert_eq!(settlement.items[0].prescription_id, pid);
         assert_eq!(settlement.by_method.len(), 1);
         assert_eq!(settlement.by_method[0].method, "cash");
-        assert_eq!(settlement.by_method[0].total_amount, 48.0);
+        assert_eq!(settlement.by_method[0].total_amount_cents, 4800);
     }
 
     {
@@ -401,7 +420,7 @@ fn test_create_prescription_dosage_count_scales_total_and_deduction() {
         let conn = db.lock().unwrap();
         let mid = insert_test_medicine(&conn, "帖数测试药材");
         conn.execute(
-                "INSERT INTO inventory (medicine_id, quantity, unit, price, min_stock) VALUES (?1, 100, 'g', 20, 10)",
+                "INSERT INTO inventory (medicine_id, quantity, unit, price_cents, min_stock) VALUES (?1, 100, 'g', 2000, 10)",
                 params![mid],
             )
             .unwrap();
@@ -418,7 +437,7 @@ fn test_create_prescription_dosage_count_scales_total_and_deduction() {
             dosage_count: 7,
             usage_method: "水煎服，每日一剂".to_string(),
             follow_up_days: None,
-            total_amount: 0.0,
+            total_amount_cents: 0,
             created_by: "测试医生".to_string(),
             created_at: None,
         },
@@ -429,8 +448,8 @@ fn test_create_prescription_dosage_count_scales_total_and_deduction() {
             medicine_name: "帖数测试药材".to_string(),
             quantity: 5.0,
             unit: "g".to_string(),
-            price: 20.0,
-            amount: 100.0,
+            price_cents: 2000,
+            amount_cents: 10000,
             batch_id: None,
         }],
     };
@@ -455,14 +474,14 @@ fn test_create_prescription_dosage_count_scales_total_and_deduction() {
     }
     {
         let conn = db.lock().unwrap();
-        let (total, dosage, usage): (f64, i64, String) = conn
+        let (total, dosage, usage): (Cents, i64, String) = conn
             .query_row(
-                "SELECT total_amount, dosage_count, usage_method FROM prescriptions WHERE id=?1",
+                "SELECT total_amount_cents, dosage_count, usage_method FROM prescriptions WHERE id=?1",
                 params![pid],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .unwrap();
-        assert_eq!(total, 700.0, "总金额应为 5g × 20元/g × 7帖 = 700");
+        assert_eq!(total, 70000, "总金额应为 5g × 20元/g × 7帖 = 700 元 = 70000 分");
         assert_eq!(dosage, 7);
         assert_eq!(usage, "水煎服，每日一剂");
         assert_eq!(get_quantity(&conn, mid), 65.0, "库存应扣减 5g × 7帖 = 35g");
@@ -479,18 +498,18 @@ fn test_delete_prescription_restores_stock() {
 
     // 初始库存 70（处方扣减 30 后的余量），处方明细记录数量 30
     conn.execute(
-            "INSERT INTO inventory (medicine_id, batch_no, quantity, unit, price, min_stock) VALUES (?1, '初始库存', 70, 'g', 20, 10)",
+            "INSERT INTO inventory (medicine_id, batch_no, quantity, unit, price_cents, min_stock) VALUES (?1, '初始库存', 70, 'g', 2000, 10)",
             params![mid],
         )
         .unwrap();
     conn.execute(
-            "INSERT INTO prescriptions (patient_name, patient_gender, diagnosis, total_amount, created_by) VALUES ('测试患者', '男', '测试诊断', 600, '测试医生')",
+            "INSERT INTO prescriptions (patient_name, patient_gender, diagnosis, total_amount_cents, created_by) VALUES ('测试患者', '男', '测试诊断', 60000, '测试医生')",
             [],
         )
         .unwrap();
     let pid = conn.last_insert_rowid();
     conn.execute(
-            "INSERT INTO prescription_items (prescription_id, medicine_id, medicine_name, quantity, unit, price, amount) VALUES (?1, ?2, '删除处方回扣测试', 30, 'g', 20, 600)",
+            "INSERT INTO prescription_items (prescription_id, medicine_id, medicine_name, quantity, unit, price_cents, amount_cents) VALUES (?1, ?2, '删除处方回扣测试', 30, 'g', 2000, 60000)",
             params![pid, mid],
         )
         .unwrap();
@@ -560,7 +579,7 @@ fn test_list_prescriptions_batch_query_no_n1() {
     let conn = db.lock().unwrap();
     let mid = insert_test_medicine(&conn, "批量查询测试药材");
     conn.execute(
-            "INSERT INTO inventory (medicine_id, quantity, unit, price, min_stock) VALUES (?1, 1000, 'g', 10, 50)",
+            "INSERT INTO inventory (medicine_id, quantity, unit, price_cents, min_stock) VALUES (?1, 1000, 'g', 1000, 50)",
             params![mid],
         )
         .unwrap();
@@ -568,13 +587,13 @@ fn test_list_prescriptions_batch_query_no_n1() {
     // 插入 5 个处方，每个 2 味药（其中一味共用 mid）
     for i in 1..=5 {
         conn.execute(
-                "INSERT INTO prescriptions (patient_name, patient_gender, diagnosis, total_amount, created_by) VALUES (?1, '男', '测试', 100, '医生')",
+                "INSERT INTO prescriptions (patient_name, patient_gender, diagnosis, total_amount_cents, created_by) VALUES (?1, '男', '测试', 10000, '医生')",
                 params![format!("患者{i}")],
             )
             .unwrap();
         let pid = conn.last_insert_rowid();
         conn.execute(
-                "INSERT INTO prescription_items (prescription_id, medicine_id, medicine_name, quantity, unit, price, amount) VALUES (?1, ?2, '批量查询测试药材', 10, 'g', 10, 100)",
+                "INSERT INTO prescription_items (prescription_id, medicine_id, medicine_name, quantity, unit, price_cents, amount_cents) VALUES (?1, ?2, '批量查询测试药材', 10, 'g', 1000, 10000)",
                 params![pid, mid],
             )
             .unwrap();
@@ -608,11 +627,11 @@ fn insert_history(
     name: &str,
     htype: &str,
     qty: f64,
-    price: f64,
+    price_cents: Cents,
 ) {
     conn.execute(
-            "INSERT INTO inventory_history (medicine_id, medicine_name, type, quantity, price, total_amount, operator, notes) VALUES (?1,?2,?3,?4,?5,?6,'测试员','')",
-            params![medicine_id, name, htype, qty, price, qty * price],
+            "INSERT INTO inventory_history (medicine_id, medicine_name, type, quantity, price_cents, total_amount_cents, operator, notes) VALUES (?1,?2,?3,?4,?5,?6,'测试员','')",
+            params![medicine_id, name, htype, qty, price_cents, cents_mul(qty, price_cents)],
         )
         .expect("插入库存历史失败");
 }
@@ -624,13 +643,13 @@ fn test_list_inventory_history_filter_by_medicine() {
     let conn = db.lock().unwrap();
     let mid1 = insert_test_medicine(&conn, "历史药材A");
     let mid2 = insert_test_medicine(&conn, "历史药材B");
-    insert_history(&conn, mid1, "历史药材A", "入库", 100.0, 10.0);
-    insert_history(&conn, mid1, "历史药材A", "出库", 30.0, 10.0);
-    insert_history(&conn, mid2, "历史药材B", "入库", 50.0, 20.0);
+    insert_history(&conn, mid1, "历史药材A", "入库", 100.0, 1000);
+    insert_history(&conn, mid1, "历史药材A", "出库", 30.0, 1000);
+    insert_history(&conn, mid2, "历史药材B", "入库", 50.0, 2000);
 
     // 模拟 list_inventory_history 的 medicine_id 筛选
     let mut sql = String::from(
-            "SELECT id, medicine_id, medicine_name, type, quantity, price, total_amount, operator, notes, created_at FROM inventory_history WHERE 1=1",
+            "SELECT id, medicine_id, medicine_name, type, quantity, price_cents, total_amount_cents, operator, notes, created_at FROM inventory_history WHERE 1=1",
         );
     let mut pv: Vec<SqlValue> = Vec::new();
     sql.push_str(" AND medicine_id = ?");
@@ -658,9 +677,9 @@ fn test_list_inventory_history_filter_by_type() {
     let db = setup_db();
     let conn = db.lock().unwrap();
     let mid = insert_test_medicine(&conn, "类型筛选药材");
-    insert_history(&conn, mid, "类型筛选药材", "入库", 100.0, 10.0);
-    insert_history(&conn, mid, "类型筛选药材", "出库", 30.0, 10.0);
-    insert_history(&conn, mid, "类型筛选药材", "入库", 50.0, 10.0);
+    insert_history(&conn, mid, "类型筛选药材", "入库", 100.0, 1000);
+    insert_history(&conn, mid, "类型筛选药材", "出库", 30.0, 1000);
+    insert_history(&conn, mid, "类型筛选药材", "入库", 50.0, 1000);
 
     // 模拟 list_inventory_history 的 type 筛选
     let sql = String::from(
@@ -873,8 +892,8 @@ fn test_cross_batch_prescription_delete_restores_each_batch() {
     let db = setup_db();
     let conn = db.lock().unwrap();
     let mid = insert_test_medicine(&conn, "跨批回扣测试");
-    let b1 = insert_test_batch(&conn, mid, "B1", Some("2026-09-01"), 30.0, 10.0);
-    let b2 = insert_test_batch(&conn, mid, "B2", Some("2027-06-01"), 50.0, 12.0);
+    let b1 = insert_test_batch(&conn, mid, "B1", Some("2026-09-01"), 30.0, 1000);
+    let b2 = insert_test_batch(&conn, mid, "B2", Some("2027-06-01"), 50.0, 1200);
 
     // 模拟 create_prescription：FEFO 扣减 40
     let tx = conn.unchecked_transaction().unwrap();
@@ -882,13 +901,13 @@ fn test_cross_batch_prescription_delete_restores_each_batch() {
     assert_eq!(batches.len(), 2, "应跨 2 批次");
     // 写处方 + 明细
     tx.execute(
-            "INSERT INTO prescriptions (patient_name, total_amount, created_by) VALUES ('测试', 440, '医生')",
+            "INSERT INTO prescriptions (patient_name, total_amount_cents, created_by) VALUES ('测试', 44000, '医生')",
             [],
         )
         .unwrap();
     let pid = tx.last_insert_rowid();
     tx.execute(
-            "INSERT INTO prescription_items (prescription_id, medicine_id, medicine_name, quantity, unit, price, amount, batch_id) VALUES (?1,?2,'跨批回扣测试',40,'g',11,440,?3)",
+            "INSERT INTO prescription_items (prescription_id, medicine_id, medicine_name, quantity, unit, price_cents, amount_cents, batch_id) VALUES (?1,?2,'跨批回扣测试',40,'g',1100,44000,?3)",
             params![pid, mid, batches[0].batch_id],
         )
         .unwrap();
@@ -901,8 +920,8 @@ fn test_cross_batch_prescription_delete_restores_each_batch() {
         )
         .unwrap();
         tx.execute(
-                "INSERT INTO prescription_item_batches (prescription_item_id, batch_id, quantity, price) VALUES (?1,?2,?3,?4)",
-                params![item_id, b.batch_id, b.deduct, b.price],
+                "INSERT INTO prescription_item_batches (prescription_item_id, batch_id, quantity, price_cents) VALUES (?1,?2,?3,?4)",
+                params![item_id, b.batch_id, b.deduct, b.price_cents],
             )
             .unwrap();
     }
@@ -985,13 +1004,13 @@ fn test_delete_prescription_duplicate_medicine_restores_once() {
     let db = setup_db();
     let conn = db.lock().unwrap();
     let mid = insert_test_medicine(&conn, "同药多行回扣测试");
-    let b1 = insert_test_batch(&conn, mid, "B1", Some("2026-09-01"), 30.0, 10.0);
-    let b2 = insert_test_batch(&conn, mid, "B2", Some("2027-06-01"), 50.0, 12.0);
+    let b1 = insert_test_batch(&conn, mid, "B1", Some("2026-09-01"), 30.0, 1000);
+    let b2 = insert_test_batch(&conn, mid, "B2", Some("2027-06-01"), 50.0, 1200);
 
     // 模拟 create_prescription：两条明细同一药材（20 + 10），FEFO 全扣在 B1
     let tx = conn.unchecked_transaction().unwrap();
     tx.execute(
-            "INSERT INTO prescriptions (patient_name, total_amount, created_by) VALUES ('多行测试', 330, '医生')",
+            "INSERT INTO prescriptions (patient_name, total_amount_cents, created_by) VALUES ('多行测试', 33000, '医生')",
             [],
         )
         .unwrap();
@@ -999,8 +1018,8 @@ fn test_delete_prescription_duplicate_medicine_restores_once() {
     let mut pib_data: Vec<(i64, f64)> = Vec::new();
     for qty in [20.0, 10.0] {
         tx.execute(
-                "INSERT INTO prescription_items (prescription_id, medicine_id, medicine_name, quantity, unit, price, amount, batch_id) VALUES (?1,?2,'同药多行回扣测试',?3,'g',11,?4,NULL)",
-                params![pid, mid, qty, qty * 11.0],
+                "INSERT INTO prescription_items (prescription_id, medicine_id, medicine_name, quantity, unit, price_cents, amount_cents, batch_id) VALUES (?1,?2,'同药多行回扣测试',?3,'g',1100,?4,NULL)",
+                params![pid, mid, qty, cents_mul(qty, 1100)],
             )
             .unwrap();
         let item_id = tx.last_insert_rowid();
@@ -1012,8 +1031,8 @@ fn test_delete_prescription_duplicate_medicine_restores_once() {
             )
             .unwrap();
             tx.execute(
-                    "INSERT INTO prescription_item_batches (prescription_item_id, batch_id, quantity, price) VALUES (?1,?2,?3,?4)",
-                    params![item_id, b.batch_id, b.deduct, b.price],
+                    "INSERT INTO prescription_item_batches (prescription_item_id, batch_id, quantity, price_cents) VALUES (?1,?2,?3,?4)",
+                    params![item_id, b.batch_id, b.deduct, b.price_cents],
                 )
                 .unwrap();
             pib_data.push((b.batch_id, b.deduct));
@@ -1088,24 +1107,24 @@ fn test_restore_new_data_stock_falls_back_when_batch_deleted() {
     let conn = db.lock().unwrap();
     let mid = insert_test_medicine(&conn, "回退回扣测试");
     // 一个"初始库存"批次（80）作为 fallback 目标，一个 B1（30）作为原扣减批次
-    let fallback_id = insert_test_batch(&conn, mid, "初始库存", None, 80.0, 5.0);
-    let original_batch = insert_test_batch(&conn, mid, "B1", Some("2026-09-01"), 30.0, 10.0);
+    let fallback_id = insert_test_batch(&conn, mid, "初始库存", None, 80.0, 500);
+    let original_batch = insert_test_batch(&conn, mid, "B1", Some("2026-09-01"), 30.0, 1000);
 
     // 写处方 + 明细 + 关联表（指向 B1）
     conn.execute(
-            "INSERT INTO prescriptions (patient_name, total_amount, created_by) VALUES ('回退测试', 300, '医生')",
+            "INSERT INTO prescriptions (patient_name, total_amount_cents, created_by) VALUES ('回退测试', 30000, '医生')",
             [],
         )
         .unwrap();
     let pid = conn.last_insert_rowid();
     conn.execute(
-            "INSERT INTO prescription_items (prescription_id, medicine_id, medicine_name, quantity, unit, price, amount, batch_id) VALUES (?1,?2,'回退回扣测试',30,'g',10,300,?3)",
+            "INSERT INTO prescription_items (prescription_id, medicine_id, medicine_name, quantity, unit, price_cents, amount_cents, batch_id) VALUES (?1,?2,'回退回扣测试',30,'g',1000,30000,?3)",
             params![pid, mid, original_batch],
         )
         .unwrap();
     let item_id = conn.last_insert_rowid();
     conn.execute(
-            "INSERT INTO prescription_item_batches (prescription_item_id, batch_id, quantity, price) VALUES (?1,?2,30,10)",
+            "INSERT INTO prescription_item_batches (prescription_item_id, batch_id, quantity, price_cents) VALUES (?1,?2,30,1000)",
             params![item_id, original_batch],
         )
         .unwrap();
@@ -1155,9 +1174,9 @@ fn test_fefo_selects_nearest_expiry_first() {
     let db = setup_db();
     let conn = db.lock().unwrap();
     let mid = insert_test_medicine(&conn, "FEFO顺序测试");
-    insert_test_batch(&conn, mid, "B1", Some("2026-12-01"), 50.0, 10.0);
-    insert_test_batch(&conn, mid, "B2", Some("2026-08-01"), 30.0, 12.0);
-    insert_test_batch(&conn, mid, "B3", Some("2027-01-01"), 40.0, 11.0);
+    insert_test_batch(&conn, mid, "B1", Some("2026-12-01"), 50.0, 1000);
+    insert_test_batch(&conn, mid, "B2", Some("2026-08-01"), 30.0, 1200);
+    insert_test_batch(&conn, mid, "B3", Some("2027-01-01"), 40.0, 1100);
 
     // 需要扣减 60，应先扣 B2（近效期 30）全部 30，再扣 B1 30
     let tx = conn.unchecked_transaction().unwrap();
@@ -1179,8 +1198,8 @@ fn test_fefo_null_expiry_goes_last() {
     let db = setup_db();
     let conn = db.lock().unwrap();
     let mid = insert_test_medicine(&conn, "无效期排后测试");
-    insert_test_batch(&conn, mid, "无期", None, 100.0, 5.0);
-    insert_test_batch(&conn, mid, "有期", Some("2026-09-01"), 20.0, 8.0);
+    insert_test_batch(&conn, mid, "无期", None, 100.0, 500);
+    insert_test_batch(&conn, mid, "有期", Some("2026-09-01"), 20.0, 800);
 
     // 需要扣减 30，应优先扣"有期"批次 20，再扣"无期"批次 10
     let tx = conn.unchecked_transaction().unwrap();
@@ -1200,8 +1219,8 @@ fn test_fefo_insufficient_stock_returns_error() {
     let db = setup_db();
     let conn = db.lock().unwrap();
     let mid = insert_test_medicine(&conn, "FEFO不足测试");
-    insert_test_batch(&conn, mid, "B1", Some("2026-09-01"), 30.0, 10.0);
-    insert_test_batch(&conn, mid, "B2", Some("2027-01-01"), 20.0, 11.0);
+    insert_test_batch(&conn, mid, "B1", Some("2026-09-01"), 30.0, 1000);
+    insert_test_batch(&conn, mid, "B2", Some("2027-01-01"), 20.0, 1100);
 
     let tx = conn.unchecked_transaction().unwrap();
     let result = select_batches_fefo(&tx, mid, 100.0);
@@ -1216,7 +1235,7 @@ fn test_batch_inbound_merges_same_batch() {
     let conn = db.lock().unwrap();
     let mid = insert_test_medicine(&conn, "同批合并测试");
     // 已存在批次 BATCH-A，库存 50
-    insert_test_batch(&conn, mid, "BATCH-A", Some("2027-06-01"), 50.0, 10.0);
+    insert_test_batch(&conn, mid, "BATCH-A", Some("2027-06-01"), 50.0, 1000);
 
     // 模拟 update_stock 的入库合并路径（同 medicine_id + batch_no）
     let tx = conn.unchecked_transaction().unwrap();
@@ -1263,7 +1282,7 @@ fn test_batch_inbound_new_batch_creates_new_row() {
     let db = setup_db();
     let conn = db.lock().unwrap();
     let mid = insert_test_medicine(&conn, "新批新建测试");
-    insert_test_batch(&conn, mid, "BATCH-A", Some("2027-06-01"), 50.0, 10.0);
+    insert_test_batch(&conn, mid, "BATCH-A", Some("2027-06-01"), 50.0, 1000);
 
     // 入库新批次 BATCH-B 30
     let tx = conn.unchecked_transaction().unwrap();
@@ -1277,8 +1296,8 @@ fn test_batch_inbound_new_batch_creates_new_row() {
         .unwrap();
     assert!(existing.is_none(), "BATCH-B 应不存在");
     tx.execute(
-            "INSERT INTO inventory (medicine_id, batch_no, expiry_date, quantity, unit, price, min_stock) VALUES (?1,?2,?3,?4,'g',?5,0)",
-            params![mid, "BATCH-B", "2028-01-01", 30.0, 10.0],
+            "INSERT INTO inventory (medicine_id, batch_no, expiry_date, quantity, unit, price_cents, min_stock) VALUES (?1,?2,?3,?4,'g',?5,0)",
+            params![mid, "BATCH-B", "2028-01-01", 30.0, 1000],
         )
         .unwrap();
     tx.commit().unwrap();
@@ -1301,8 +1320,8 @@ fn test_cross_batch_deduction_applies_correctly() {
     let db = setup_db();
     let conn = db.lock().unwrap();
     let mid = insert_test_medicine(&conn, "跨批扣减测试");
-    let b1 = insert_test_batch(&conn, mid, "B1", Some("2026-09-01"), 30.0, 10.0);
-    let b2 = insert_test_batch(&conn, mid, "B2", Some("2027-01-01"), 50.0, 12.0);
+    let b1 = insert_test_batch(&conn, mid, "B1", Some("2026-09-01"), 30.0, 1000);
+    let b2 = insert_test_batch(&conn, mid, "B2", Some("2027-01-01"), 50.0, 1200);
 
     // 出库 40：应扣 B1 全部 30 + B2 10
     let tx = conn.unchecked_transaction().unwrap();
@@ -1343,15 +1362,15 @@ fn test_list_expiring_batches_query() {
     let conn = db.lock().unwrap();
     let mid = insert_test_medicine(&conn, "效期预警测试");
     // 近效期（30天内）— 应命中
-    insert_test_batch(&conn, mid, "近效期", Some("2026-08-15"), 20.0, 10.0);
+    insert_test_batch(&conn, mid, "近效期", Some("2026-08-15"), 20.0, 1000);
     // 远效期（>30天）— 不应命中
-    insert_test_batch(&conn, mid, "远效期", Some("2027-12-31"), 50.0, 10.0);
+    insert_test_batch(&conn, mid, "远效期", Some("2027-12-31"), 50.0, 1000);
     // 已过期 — 应命中（date <= now+N 包含过去日期）
-    insert_test_batch(&conn, mid, "已过期", Some("2025-01-01"), 10.0, 10.0);
+    insert_test_batch(&conn, mid, "已过期", Some("2025-01-01"), 10.0, 1000);
     // 无效期 — 不应命中
-    insert_test_batch(&conn, mid, "无期", None, 100.0, 10.0);
+    insert_test_batch(&conn, mid, "无期", None, 100.0, 1000);
     // 效期在窗口内但库存为 0 — 不应命中
-    insert_test_batch(&conn, mid, "零库存", Some("2026-08-10"), 0.0, 10.0);
+    insert_test_batch(&conn, mid, "零库存", Some("2026-08-10"), 0.0, 1000);
 
     // 模拟 list_expiring_batches 的查询（30 天窗口）
     let mut stmt = conn
@@ -1394,12 +1413,12 @@ fn test_dashboard_low_stock_aggregates_across_batches() {
     let mid = insert_test_medicine(&conn, "多批低库存测试");
     // 两批次合计 80，min_stock 均为 100 → 聚合 MIN=100，80<=100 判为低库存
     conn.execute(
-            "INSERT INTO inventory (medicine_id, batch_no, expiry_date, quantity, unit, price, min_stock) VALUES (?1,'B1','2026-12-01',30,'g',10,100)",
+            "INSERT INTO inventory (medicine_id, batch_no, expiry_date, quantity, unit, price_cents, min_stock) VALUES (?1,'B1','2026-12-01',30,'g',1000,100)",
             params![mid],
         )
         .unwrap();
     conn.execute(
-            "INSERT INTO inventory (medicine_id, batch_no, expiry_date, quantity, unit, price, min_stock) VALUES (?1,'B2','2027-06-01',50,'g',10,100)",
+            "INSERT INTO inventory (medicine_id, batch_no, expiry_date, quantity, unit, price_cents, min_stock) VALUES (?1,'B2','2027-06-01',50,'g',1000,100)",
             params![mid],
         )
         .unwrap();
@@ -1423,7 +1442,7 @@ fn test_dashboard_low_stock_aggregates_across_batches() {
     // 验证非低库存场景：插入库存充足的药材（合计 500 > min_stock 100）
     let mid2 = insert_test_medicine(&conn, "充足药材");
     conn.execute(
-            "INSERT INTO inventory (medicine_id, batch_no, expiry_date, quantity, unit, price, min_stock) VALUES (?1,'B1','2027-06-01',500,'g',10,100)",
+            "INSERT INTO inventory (medicine_id, batch_no, expiry_date, quantity, unit, price_cents, min_stock) VALUES (?1,'B1','2027-06-01',500,'g',1000,100)",
             params![mid2],
         )
         .unwrap();
@@ -1441,6 +1460,45 @@ fn test_dashboard_low_stock_aggregates_across_batches() {
         )
         .unwrap();
     assert_eq!(is_low2, 0, "合计 500 > 100 不应判为低库存");
+}
+
+#[test]
+fn test_stock_value_and_stats_aggregate_in_cents() {
+    // 库存总值：克数 × 单价分，聚合后 CAST 回整数分
+    let db = setup_db();
+    let conn = db.lock().unwrap();
+    let mid = insert_test_medicine(&conn, "库存总值整数分测试");
+    insert_test_batch(&conn, mid, "B1", Some("2026-12-01"), 30.0, 1000);
+    insert_test_batch(&conn, mid, "B2", Some("2027-06-01"), 50.0, 1500);
+
+    let value: Cents = conn
+        .query_row(
+            "SELECT CAST(ROUND(COALESCE(SUM(quantity*price_cents),0)) AS INTEGER) FROM inventory WHERE medicine_id=?1",
+            params![mid],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(value, 105_000, "30g×10元 + 50g×15元 = 1050 元 = 105000 分");
+
+    // 统计汇总：处方金额直接按整数分求和，保留分位精度
+    conn.execute(
+        "INSERT INTO prescriptions (patient_name, total_amount_cents, created_by) VALUES ('统计甲', 1234, '医生')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO prescriptions (patient_name, total_amount_cents, created_by) VALUES ('统计乙', 876, '医生')",
+        [],
+    )
+    .unwrap();
+    let total: Cents = conn
+        .query_row(
+            "SELECT COALESCE(SUM(total_amount_cents),0) FROM prescriptions WHERE patient_name IN ('统计甲','统计乙')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(total, 2110, "1234 + 876 = 2110 分，不丢分位");
 }
 
 // ==================== v1.13.0 时间口径回归测试 ====================
@@ -1474,7 +1532,7 @@ fn test_business_date_is_local_wall_clock() {
         let conn = db.lock().unwrap();
         mid = insert_test_medicine(&conn, "时区测试药材");
         conn.execute(
-                "INSERT INTO inventory (medicine_id, quantity, unit, price, min_stock) VALUES (?1, 100, 'g', 10, 5)",
+                "INSERT INTO inventory (medicine_id, quantity, unit, price_cents, min_stock) VALUES (?1, 100, 'g', 1000, 5)",
                 params![mid],
             )
             .unwrap();
@@ -1493,7 +1551,7 @@ fn test_business_date_is_local_wall_clock() {
                 dosage_count: 1,
                 usage_method: String::new(),
                 follow_up_days: None,
-                total_amount: 0.0,
+                total_amount_cents: 0,
                 created_by: "测试医生".to_string(),
                 created_at: Some("2026-10-27 20:00:00".to_string()),
             },
@@ -1504,8 +1562,8 @@ fn test_business_date_is_local_wall_clock() {
                 medicine_name: "时区测试药材".to_string(),
                 quantity: 5.0,
                 unit: "g".to_string(),
-                price: 10.0,
-                amount: 50.0,
+                price_cents: 1000,
+                amount_cents: 5000,
                 batch_id: None,
             }],
         };
@@ -1530,7 +1588,7 @@ fn test_business_date_is_local_wall_clock() {
     // 2) 当日日结应把该处方算作「待收」
     let settlement = get_daily_settlement_impl(&conn, "2026-10-27".to_string()).unwrap();
     assert_eq!(settlement.pending_count, 1, "当日待收处方数应为 1");
-    assert_eq!(settlement.pending_total, 50.0);
+    assert_eq!(settlement.pending_total_cents, 5000);
 
     // 3) 次日不应再出现（旧实现会把它算到 10-28）
     let next_day = get_daily_settlement_impl(&conn, "2026-10-28".to_string()).unwrap();
@@ -1550,7 +1608,7 @@ fn test_record_payment_validation_and_paid_at_preserved() {
         let conn = db.lock().unwrap();
         mid = insert_test_medicine(&conn, "收款校验药材");
         conn.execute(
-                "INSERT INTO inventory (medicine_id, quantity, unit, price, min_stock) VALUES (?1, 100, 'g', 10, 5)",
+                "INSERT INTO inventory (medicine_id, quantity, unit, price_cents, min_stock) VALUES (?1, 100, 'g', 1000, 5)",
                 params![mid],
             )
             .unwrap();
@@ -1569,7 +1627,7 @@ fn test_record_payment_validation_and_paid_at_preserved() {
                 dosage_count: 1,
                 usage_method: String::new(),
                 follow_up_days: None,
-                total_amount: 0.0,
+                total_amount_cents: 0,
                 created_by: "测试医生".to_string(),
                 created_at: Some("2026-10-27 09:00:00".to_string()),
             },
@@ -1580,8 +1638,8 @@ fn test_record_payment_validation_and_paid_at_preserved() {
                 medicine_name: "收款校验药材".to_string(),
                 quantity: 5.0,
                 unit: "g".to_string(),
-                price: 10.0,
-                amount: 50.0,
+                price_cents: 1000,
+                amount_cents: 5000,
                 batch_id: None,
             }],
         };
@@ -1591,14 +1649,14 @@ fn test_record_payment_validation_and_paid_at_preserved() {
     let conn = db.lock().unwrap();
     // 应收 50：0 元 / 超额必须拒绝，应收或抹零允许
     assert!(
-        record_payment_impl(&conn, pid, 0.0, "cash".to_string(), None, None).is_err(),
+        record_payment_impl(&conn, pid, 0, "cash".to_string(), None, None).is_err(),
         "0 元收款必须被拒绝"
     );
     assert!(
-        record_payment_impl(&conn, pid, 50.02, "cash".to_string(), None, None).is_err(),
+        record_payment_impl(&conn, pid, 5002, "cash".to_string(), None, None).is_err(),
         "超过应收金额必须被拒绝"
     );
-    assert!(record_payment_impl(&conn, pid, 50.0, "cash".to_string(), None, None).is_ok());
+    assert!(record_payment_impl(&conn, pid, 5000, "cash".to_string(), None, None).is_ok());
 
     // 人为改旧的 paid_at，再修改金额：paid_at 应保持不变
     conn.execute(
@@ -1606,16 +1664,16 @@ fn test_record_payment_validation_and_paid_at_preserved() {
         params![pid],
     )
     .unwrap();
-    let id2 = record_payment_impl(&conn, pid, 45.0, "wechat".to_string(), None, None).unwrap();
-    let (paid_at, amount, method, count): (String, f64, String, i64) = conn
+    let id2 = record_payment_impl(&conn, pid, 4500, "wechat".to_string(), None, None).unwrap();
+    let (paid_at, amount, method, count): (String, Cents, String, i64) = conn
             .query_row(
-                "SELECT paid_at, amount, method, (SELECT COUNT(*) FROM payments WHERE prescription_id=?1) FROM payments WHERE id=?2",
+                "SELECT paid_at, amount_cents, method, (SELECT COUNT(*) FROM payments WHERE prescription_id=?1) FROM payments WHERE id=?2",
                 params![pid, id2],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .unwrap();
     assert_eq!(paid_at, "2026-01-01 00:00:00", "修改收款不应刷新 paid_at");
-    assert_eq!(amount, 45.0);
+    assert_eq!(amount, 4500);
     assert_eq!(method, "wechat");
     assert_eq!(count, 1, "一个处方只应有一条收款记录");
 }
@@ -1796,7 +1854,7 @@ fn test_void_payment_and_recollect_flow() {
         let conn = db.lock().unwrap();
         mid = insert_test_medicine(&conn, "作废测试药材");
         conn.execute(
-                "INSERT INTO inventory (medicine_id, quantity, unit, price, min_stock) VALUES (?1, 100, 'g', 10, 5)",
+                "INSERT INTO inventory (medicine_id, quantity, unit, price_cents, min_stock) VALUES (?1, 100, 'g', 1000, 5)",
                 params![mid],
             )
             .unwrap();
@@ -1815,7 +1873,7 @@ fn test_void_payment_and_recollect_flow() {
                 dosage_count: 1,
                 usage_method: String::new(),
                 follow_up_days: None,
-                total_amount: 0.0,
+                total_amount_cents: 0,
                 created_by: "测试医生".to_string(),
                 created_at: None,
             },
@@ -1826,13 +1884,13 @@ fn test_void_payment_and_recollect_flow() {
                 medicine_name: "作废测试药材".to_string(),
                 quantity: 5.0,
                 unit: "g".to_string(),
-                price: 10.0,
-                amount: 50.0,
+                price_cents: 1000,
+                amount_cents: 5000,
                 batch_id: None,
             }],
         };
         pid = create_prescription_impl(&conn, input).unwrap();
-        record_payment_impl(&conn, pid, 50.0, "cash".to_string(), None, None).unwrap();
+        record_payment_impl(&conn, pid, 5000, "cash".to_string(), None, None).unwrap();
     }
 
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
@@ -1852,11 +1910,11 @@ fn test_void_payment_and_recollect_flow() {
         // 日结：作废不算收入、单列作废汇总、处方回到待收
         let s = get_daily_settlement_impl(&conn, today.clone()).unwrap();
         assert_eq!(s.received_count, 0, "作废后不应计入已收");
-        assert_eq!(s.received_total, 0.0);
+        assert_eq!(s.received_total_cents, 0);
         assert_eq!(s.voided_count, 1, "当日作废应单列汇总");
-        assert_eq!(s.voided_total, 50.0);
+        assert_eq!(s.voided_total_cents, 5000);
         assert_eq!(s.pending_count, 1, "作废后处方应回到待收");
-        assert_eq!(s.pending_total, 50.0);
+        assert_eq!(s.pending_total_cents, 5000);
         assert_eq!(s.items.len(), 0);
 
         // 重复作废拒绝；无收款记录的处方作废拒绝
@@ -1879,20 +1937,20 @@ fn test_void_payment_and_recollect_flow() {
     {
         let conn = db.lock().unwrap();
         // 重新收款（冲正）：status 恢复 ok、作废留痕保留、日结重新计入
-        record_payment_impl(&conn, pid, 45.0, "wechat".to_string(), None, None).unwrap();
-        let (status, voided_at, amount): (String, String, f64) = conn
+        record_payment_impl(&conn, pid, 4500, "wechat".to_string(), None, None).unwrap();
+        let (status, voided_at, amount): (String, String, Cents) = conn
             .query_row(
-                "SELECT status, voided_at, amount FROM payments WHERE prescription_id=?1",
+                "SELECT status, voided_at, amount_cents FROM payments WHERE prescription_id=?1",
                 params![pid],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .unwrap();
         assert_eq!(status, "ok", "重新收款应恢复为有效收款");
         assert!(!voided_at.is_empty(), "作废留痕应保留（对账事实不可抹除）");
-        assert_eq!(amount, 45.0);
+        assert_eq!(amount, 4500);
         let s = get_daily_settlement_impl(&conn, today).unwrap();
         assert_eq!(s.received_count, 1);
-        assert_eq!(s.received_total, 45.0);
+        assert_eq!(s.received_total_cents, 4500);
         assert_eq!(s.voided_count, 1, "作废历史仍按作废日单列");
         assert_eq!(s.pending_count, 0);
     }
@@ -1907,7 +1965,7 @@ fn test_fetch_follow_ups_latest_prescription_wins() {
         let conn = db.lock().unwrap();
         mid = insert_test_medicine(&conn, "复诊测试药材");
         conn.execute(
-                "INSERT INTO inventory (medicine_id, quantity, unit, price, min_stock) VALUES (?1, 500, 'g', 10, 5)",
+                "INSERT INTO inventory (medicine_id, quantity, unit, price_cents, min_stock) VALUES (?1, 500, 'g', 1000, 5)",
                 params![mid],
             )
             .unwrap();
@@ -1923,7 +1981,7 @@ fn test_fetch_follow_ups_latest_prescription_wins() {
             dosage_count: 1,
             usage_method: String::new(),
             follow_up_days: follow_up,
-            total_amount: 0.0,
+            total_amount_cents: 0,
             created_by: "测试医生".to_string(),
             created_at: Some(
                 (chrono::Local::now() - chrono::Duration::days(days_ago))
@@ -1938,8 +1996,8 @@ fn test_fetch_follow_ups_latest_prescription_wins() {
             medicine_name: "复诊测试药材".to_string(),
             quantity: 1.0,
             unit: "g".to_string(),
-            price: 10.0,
-            amount: 10.0,
+            price_cents: 1000,
+            amount_cents: 1000,
             batch_id: None,
         }],
     };

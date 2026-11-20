@@ -180,7 +180,7 @@ pub fn get_patient_prescriptions(
     let conn = state.lock()?;
     let prescriptions: Vec<Prescription> = {
         let mut stmt = conn.prepare(
-            "SELECT id, patient_name, patient_age, patient_gender, diagnosis, total_amount, created_by, created_at, patient_id, dosage_count, usage_method, follow_up_days
+            "SELECT id, patient_name, patient_age, patient_gender, diagnosis, total_amount_cents, created_by, created_at, patient_id, dosage_count, usage_method, follow_up_days
              FROM prescriptions
              WHERE patient_id = ?1 OR (patient_id IS NULL AND patient_name = ?2)
              ORDER BY id DESC",
@@ -206,14 +206,14 @@ pub fn get_patient_statistics(
     state: State<'_, DbState>,
 ) -> Result<PatientStatistics, String> {
     let conn = state.lock()?;
-    let (prescription_count, total_amount, first_visit, last_visit): (
+    let (prescription_count, total_amount_cents, first_visit, last_visit): (
         i64,
-        f64,
+        Cents,
         Option<String>,
         Option<String>,
     ) = conn
         .query_row(
-            "SELECT COUNT(*), COALESCE(SUM(total_amount),0), MIN(created_at), MAX(created_at)
+            "SELECT COUNT(*), COALESCE(SUM(total_amount_cents),0), MIN(created_at), MAX(created_at)
              FROM prescriptions
              WHERE patient_id = ?1 OR (patient_id IS NULL AND patient_name = ?2)",
             params![id, &name],
@@ -222,7 +222,7 @@ pub fn get_patient_statistics(
         .map_err(|e| format!("查询患者统计失败: {e}"))?;
     Ok(PatientStatistics {
         prescription_count,
-        total_amount,
+        total_amount_cents,
         first_visit,
         last_visit,
     })

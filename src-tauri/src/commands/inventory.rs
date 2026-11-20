@@ -12,7 +12,7 @@ pub fn list_inventory(state: State<'_, DbState>) -> Result<Vec<Inventory>, Strin
         let mut stmt = conn
             .prepare(
                 "SELECT i.id, i.medicine_id, i.batch_no, i.production_date, i.expiry_date,
-                    i.quantity, i.unit, i.price, i.min_stock, i.notes, i.created_at, i.updated_at,
+                    i.quantity, i.unit, i.price_cents, i.min_stock, i.notes, i.created_at, i.updated_at,
                     m.name, m.category
              FROM inventory i
              LEFT JOIN medicines m ON i.medicine_id = m.id
@@ -31,7 +31,7 @@ pub fn list_inventory(state: State<'_, DbState>) -> Result<Vec<Inventory>, Strin
                     unit: row
                         .get::<_, Option<String>>(6)?
                         .unwrap_or_else(|| "g".to_string()),
-                    price: row.get::<_, Option<f64>>(7)?.unwrap_or(0.0),
+                    price_cents: row.get::<_, Option<i64>>(7)?.unwrap_or(0),
                     min_stock: row.get::<_, Option<f64>>(8)?.unwrap_or(0.0),
                     notes: row.get::<_, Option<String>>(9)?.unwrap_or_default(),
                     created_at: row.get(10)?,
@@ -109,19 +109,19 @@ pub fn update_stock(
         }
 
         // 查是否已有同批次
-        let row: Option<(i64, f64, f64, String)> = tx
+        let row: Option<(i64, f64, Cents, String)> = tx
             .query_row(
-                "SELECT id, quantity, price, unit FROM inventory WHERE medicine_id=?1 AND batch_no=?2",
+                "SELECT id, quantity, price_cents, unit FROM inventory WHERE medicine_id=?1 AND batch_no=?2",
                 params![medicine_id, &batch],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
             .optional()
             .map_err(|e| e.to_string())?;
 
-        let (inv_id, _old_qty, price, unit) = match row {
+        let (inv_id, _old_qty, price_cents, unit) = match row {
             Some(r) => {
                 // 同批次已存在 → 合并入库（累加数量）
-                let (id, qty, price, unit) = r;
+                let (id, qty, price_cents, unit) = r;
                 tx.execute(
                     "UPDATE inventory SET quantity=?1, updated_at=CURRENT_TIMESTAMP WHERE id=?2",
                     params![qty + change, id],
@@ -136,33 +136,33 @@ pub fn update_stock(
                     )
                     .map_err(|e| e.to_string())?;
                 }
-                (id, qty, price, unit)
+                (id, qty, price_cents, unit)
             }
             None => {
                 // 新批次 → 新建 inventory 行
                 // 默认单价/单位/最低库存取该药材已有任意批次，无则 0/'g'/0
-                let (price, unit, min_stock): (f64, String, f64) = tx
+                let (price_cents, unit, min_stock): (Cents, String, f64) = tx
                     .query_row(
-                        "SELECT price, unit, min_stock FROM inventory WHERE medicine_id=?1 LIMIT 1",
+                        "SELECT price_cents, unit, min_stock FROM inventory WHERE medicine_id=?1 LIMIT 1",
                         params![medicine_id],
                         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                     )
                     .optional()
                     .map_err(|e| e.to_string())?
-                    .unwrap_or((0.0, "g".to_string(), 0.0));
+                    .unwrap_or((0, "g".to_string(), 0.0));
                 tx.execute(
-                    "INSERT INTO inventory (medicine_id, batch_no, production_date, expiry_date, quantity, unit, price, min_stock) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
-                    params![medicine_id, &batch, &prod, &exp, change, &unit, price, min_stock],
+                    "INSERT INTO inventory (medicine_id, batch_no, production_date, expiry_date, quantity, unit, price_cents, min_stock) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+                    params![medicine_id, &batch, &prod, &exp, change, &unit, price_cents, min_stock],
                 )
                 .map_err(|e| e.to_string())?;
-                (tx.last_insert_rowid(), 0.0, price, unit)
+                (tx.last_insert_rowid(), 0.0, price_cents, unit)
             }
         };
 
-        let total_amount = change * price;
+        let total_amount_cents = cents_mul(change, price_cents);
         tx.execute(
-            "INSERT INTO inventory_history (medicine_id, medicine_name, type, quantity, price, total_amount, operator, notes, batch_id) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-            params![medicine_id, &medicine_name, hist_type, change, price, total_amount, &operator_str, &notes_str, inv_id],
+            "INSERT INTO inventory_history (medicine_id, medicine_name, type, quantity, price_cents, total_amount_cents, operator, notes, batch_id) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+            params![medicine_id, &medicine_name, hist_type, change, price_cents, total_amount_cents, &operator_str, &notes_str, inv_id],
         )
         .map_err(|e| e.to_string())?;
 
@@ -186,10 +186,10 @@ pub fn update_stock(
                 params![b.batch_qty - b.deduct, b.batch_id],
             )
             .map_err(|e| e.to_string())?;
-            let total_amount = b.deduct * b.price;
+            let total_amount_cents = cents_mul(b.deduct, b.price_cents);
             tx.execute(
-                "INSERT INTO inventory_history (medicine_id, medicine_name, type, quantity, price, total_amount, operator, notes, batch_id) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-                params![medicine_id, &medicine_name, hist_type, b.deduct, b.price, total_amount, &operator_str, &notes_str, b.batch_id],
+                "INSERT INTO inventory_history (medicine_id, medicine_name, type, quantity, price_cents, total_amount_cents, operator, notes, batch_id) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+                params![medicine_id, &medicine_name, hist_type, b.deduct, b.price_cents, total_amount_cents, &operator_str, &notes_str, b.batch_id],
             )
             .map_err(|e| e.to_string())?;
             log_operation(
@@ -216,7 +216,8 @@ pub(crate) struct BatchDeduction {
     pub(crate) batch_qty: f64,
     /// 本次实际扣减量
     pub(crate) deduct: f64,
-    pub(crate) price: f64,
+    /// 该批次单价（整数分）
+    pub(crate) price_cents: Cents,
     pub(crate) unit: String,
     pub(crate) batch_no: String,
 }
@@ -229,7 +230,7 @@ pub(crate) fn select_batches_fefo(
 ) -> Result<Vec<BatchDeduction>, String> {
     let mut stmt = tx
         .prepare(
-            "SELECT id, batch_no, quantity, price, unit FROM inventory
+            "SELECT id, batch_no, quantity, price_cents, unit FROM inventory
              WHERE medicine_id=?1 AND quantity > 0
              ORDER BY
                 CASE WHEN expiry_date IS NULL OR expiry_date = '' THEN 1 ELSE 0 END,
@@ -243,7 +244,7 @@ pub(crate) fn select_batches_fefo(
                 row.get::<_, i64>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, f64>(2)?,
-                row.get::<_, f64>(3)?,
+                row.get::<_, Cents>(3)?,
                 row.get::<_, String>(4)?,
             ))
         })
@@ -252,7 +253,7 @@ pub(crate) fn select_batches_fefo(
     let mut result = Vec::new();
     let mut remaining = needed;
     for r in rows {
-        let (batch_id, batch_no, qty, price, unit) = r.map_err(|e| e.to_string())?;
+        let (batch_id, batch_no, qty, price_cents, unit) = r.map_err(|e| e.to_string())?;
         if remaining <= 0.0 {
             break;
         }
@@ -261,7 +262,7 @@ pub(crate) fn select_batches_fefo(
             batch_id,
             batch_qty: qty,
             deduct,
-            price,
+            price_cents,
             unit,
             batch_no,
         });
@@ -292,7 +293,7 @@ pub fn list_inventory_history(
     let limit = limit.unwrap_or(200).clamp(1, 2000);
 
     let mut sql = String::from(
-        "SELECT id, medicine_id, medicine_name, type, quantity, price, total_amount, operator, notes, created_at, batch_id FROM inventory_history WHERE 1=1",
+        "SELECT id, medicine_id, medicine_name, type, quantity, price_cents, total_amount_cents, operator, notes, created_at, batch_id FROM inventory_history WHERE 1=1",
     );
     let mut pv: Vec<SqlValue> = Vec::new();
     if let Some(mid) = medicine_id {
@@ -333,8 +334,8 @@ pub fn list_inventory_history(
                     medicine_name: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
                     history_type: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
                     quantity: row.get::<_, Option<f64>>(4)?.unwrap_or(0.0),
-                    price: row.get(5)?,
-                    total_amount: row.get(6)?,
+                    price_cents: row.get(5)?,
+                    total_amount_cents: row.get(6)?,
                     operator: row.get::<_, Option<String>>(7)?.unwrap_or_default(),
                     notes: row.get::<_, Option<String>>(8)?.unwrap_or_default(),
                     created_at: row.get(9)?,
@@ -366,9 +367,9 @@ pub fn adjust_stock(
     let conn = state.lock()?;
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
 
-    let (medicine_id, medicine_name, old_qty, price, unit): (i64, String, f64, f64, String) = tx
+    let (medicine_id, medicine_name, old_qty, price_cents, unit): (i64, String, f64, Cents, String) = tx
         .query_row(
-            "SELECT i.medicine_id, m.name, i.quantity, i.price, i.unit
+            "SELECT i.medicine_id, m.name, i.quantity, i.price_cents, i.unit
              FROM inventory i JOIN medicines m ON i.medicine_id=m.id
              WHERE i.id=?1",
             params![inventory_id],
@@ -414,10 +415,10 @@ pub fn adjust_stock(
     .map_err(|e| e.to_string())?;
 
     // 写入变更历史
-    let total_amount = abs_diff * price;
+    let total_amount_cents = cents_mul(abs_diff, price_cents);
     tx.execute(
-        "INSERT INTO inventory_history (medicine_id, medicine_name, type, quantity, price, total_amount, operator, notes, batch_id) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-        params![medicine_id, &medicine_name, hist_type, abs_diff, price, total_amount, &operator_str, &notes_str, inventory_id],
+        "INSERT INTO inventory_history (medicine_id, medicine_name, type, quantity, price_cents, total_amount_cents, operator, notes, batch_id) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+        params![medicine_id, &medicine_name, hist_type, abs_diff, price_cents, total_amount_cents, &operator_str, &notes_str, inventory_id],
     )
     .map_err(|e| e.to_string())?;
 
@@ -430,11 +431,12 @@ pub fn adjust_stock(
 #[tauri::command]
 pub fn update_inventory_price(
     inventory_id: i64,
-    price: f64,
+    price_cents: Cents,
     operator: Option<String>,
     state: State<'_, DbState>,
 ) -> Result<(), String> {
-    if !(0.0..=1_000_000.0).contains(&price) {
+    // 上限 100 万元/g，即 100_000_000 分
+    if !(0..=100_000_000).contains(&price_cents) {
         return Err("单价必须在 0 ~ 1000000 元/g 之间".to_string());
     }
     let conn = state.lock()?;
@@ -450,8 +452,8 @@ pub fn update_inventory_price(
         .unwrap_or_default();
     let changed = conn
         .execute(
-            "UPDATE inventory SET price=?1, updated_at=CURRENT_TIMESTAMP WHERE id=?2",
-            params![price, inventory_id],
+            "UPDATE inventory SET price_cents=?1, updated_at=CURRENT_TIMESTAMP WHERE id=?2",
+            params![price_cents, inventory_id],
         )
         .map_err(|e| format!("更新单价失败: {e}"))?;
     if changed == 0 {
@@ -463,9 +465,9 @@ pub fn update_inventory_price(
         "inventory",
         inventory_id,
         &format!(
-            "修改批次单价: {} → {:.2} 元/g{}",
+            "修改批次单价: {} → {} 元/g{}",
             medicine_name,
-            price,
+            format_cents(price_cents),
             operator
                 .as_deref()
                 .map(|o| format!("（操作人 {o}）"))
@@ -491,15 +493,17 @@ pub fn batch_update_price(
         return Err("分类不能为空".to_string());
     }
     let conn = state.lock()?;
+    // "set" 的 value 是元（边界转换），"percent" 的 value 是百分比
+    let set_price_cents = yuan_to_cents(value);
     let affected = match mode.as_str() {
         "set" => {
             if !(0.0..=1_000_000.0).contains(&value) {
                 return Err("固定单价必须在 0 ~ 1000000 元/g 之间".to_string());
             }
             conn.execute(
-                "UPDATE inventory SET price=?1, updated_at=CURRENT_TIMESTAMP
+                "UPDATE inventory SET price_cents=?1, updated_at=CURRENT_TIMESTAMP
                  WHERE medicine_id IN (SELECT id FROM medicines WHERE category=?2)",
-                params![value, &category],
+                params![set_price_cents, &category],
             )
         }
         "percent" => {
@@ -507,8 +511,8 @@ pub fn batch_update_price(
                 return Err("调价幅度必须在 -95% ~ 500% 之间".to_string());
             }
             conn.execute(
-                "UPDATE inventory SET price=ROUND(price*(1.0+?1/100.0), 2), updated_at=CURRENT_TIMESTAMP
-                 WHERE medicine_id IN (SELECT id FROM medicines WHERE category=?2) AND price > 0",
+                "UPDATE inventory SET price_cents=CAST(ROUND(price_cents*(1.0+?1/100.0)) AS INTEGER), updated_at=CURRENT_TIMESTAMP
+                 WHERE medicine_id IN (SELECT id FROM medicines WHERE category=?2) AND price_cents > 0",
                 params![value, &category],
             )
         }
@@ -518,13 +522,18 @@ pub fn batch_update_price(
     if affected == 0 {
         return Err(format!("分类「{category}」下没有可调价的库存批次"));
     }
+    let value_desc = if mode == "set" {
+        format!("{} 元", format_cents(set_price_cents))
+    } else {
+        format!("{value}%")
+    };
     log_operation(
         &conn,
         "UPDATE",
         "inventory",
         0,
         &format!(
-            "按分类「{category}」批量调价（{mode} {value}），影响 {affected} 个批次{}",
+            "按分类「{category}」批量调价（{mode} {value_desc}），影响 {affected} 个批次{}",
             operator
                 .as_deref()
                 .map(|o| format!("，操作人 {o}"))
@@ -546,7 +555,7 @@ pub fn list_expiring_batches(
     let mut stmt = conn
         .prepare(
             "SELECT i.id, i.medicine_id, m.name, i.batch_no, i.expiry_date,
-                    i.quantity, i.unit, i.price
+                    i.quantity, i.unit, i.price_cents
              FROM inventory i
              JOIN medicines m ON i.medicine_id = m.id
              WHERE i.expiry_date IS NOT NULL
@@ -569,7 +578,7 @@ pub fn list_expiring_batches(
                 unit: row
                     .get::<_, Option<String>>(6)?
                     .unwrap_or_else(|| "g".to_string()),
-                price: row.get::<_, Option<f64>>(7)?.unwrap_or(0.0),
+                price_cents: row.get::<_, Option<i64>>(7)?.unwrap_or(0),
             })
         })
         .map_err(|e| e.to_string())?;

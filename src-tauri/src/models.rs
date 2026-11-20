@@ -54,8 +54,9 @@ pub struct Inventory {
     pub quantity: f64,
     #[serde(default = "default_unit")]
     pub unit: String,
+    /// 单价（整数分，1 元 = 100 分；018 迁移）
     #[serde(default)]
-    pub price: f64,
+    pub price_cents: i64,
     #[serde(default)]
     pub min_stock: f64,
     #[serde(default)]
@@ -90,11 +91,12 @@ pub struct Prescription {
     pub patient_gender: String,
     #[serde(default)]
     pub diagnosis: String,
+    /// 处方总金额（整数分）
     #[serde(default)]
-    pub total_amount: f64,
+    pub total_amount_cents: i64,
     #[serde(default)]
     pub created_by: String,
-    /// 帖数（剂量倍数）：total_amount 与库存出库均按 单帖用量 × 帖数 计算，历史数据为 1
+    /// 帖数（剂量倍数）：total_amount_cents 与库存出库均按 单帖用量 × 帖数 计算，历史数据为 1
     #[serde(default = "default_dosage_count")]
     pub dosage_count: i64,
     /// 煎服法/用法说明（如"水煎服，每日一剂，分早晚两次温服"）
@@ -144,10 +146,12 @@ pub struct PrescriptionItem {
     pub quantity: f64,
     #[serde(default = "default_unit")]
     pub unit: String,
+    /// 单价（整数分）
     #[serde(default)]
-    pub price: f64,
+    pub price_cents: i64,
+    /// 金额（整数分）
     #[serde(default)]
-    pub amount: f64,
+    pub amount_cents: i64,
     /// 扣减的批次 ID（008 迁移新增；删除处方时按此精确回扣）
     #[serde(default)]
     pub batch_id: Option<i64>,
@@ -188,10 +192,12 @@ pub struct InventoryHistory {
     pub history_type: String,
     #[serde(default)]
     pub quantity: f64,
+    /// 单价（整数分；无价格信息时为 None）
     #[serde(default)]
-    pub price: Option<f64>,
+    pub price_cents: Option<i64>,
+    /// 金额（整数分；无价格信息时为 None）
     #[serde(default)]
-    pub total_amount: Option<f64>,
+    pub total_amount_cents: Option<i64>,
     #[serde(default)]
     pub operator: String,
     #[serde(default)]
@@ -242,7 +248,8 @@ pub struct LowStockItem {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DashboardDailyTrend {
     pub date: String,
-    pub revenue: f64,
+    /// 营收（整数分）
+    pub revenue_cents: i64,
     pub prescription_count: i64,
 }
 
@@ -269,14 +276,15 @@ pub struct FollowUpItem {
 pub struct DashboardData {
     pub medicine_count: i64,
     pub prescription_count: i64,
-    pub total_stock_value: f64,
+    /// 库存总值（整数分）
+    pub total_stock_value_cents: i64,
     pub low_stock_count: i64,
     pub low_stock_list: Vec<LowStockItem>,
     pub recent_prescriptions: Vec<Prescription>,
     /// 今日开方数（按本地日期匹配）
     pub today_prescription_count: i64,
-    /// 今日销售收入（按本地日期匹配）
-    pub today_revenue: f64,
+    /// 今日销售收入（整数分，按本地日期匹配）
+    pub today_revenue_cents: i64,
     /// 近 7 天每日营收与处方数趋势
     pub daily_trend: Vec<DashboardDailyTrend>,
     /// 今日应复诊（含逾期）的患者列表，按应诊日期升序
@@ -288,9 +296,11 @@ pub struct DashboardData {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StatisticsSummary {
     pub prescription_count: i64,
-    pub total_amount: f64,
+    /// 总金额（整数分）
+    pub total_amount_cents: i64,
     pub medicine_kinds: i64,
-    pub avg_amount: f64,
+    /// 客单价（整数分）
+    pub avg_amount_cents: i64,
 }
 
 /// 热销药材 TOP
@@ -298,7 +308,8 @@ pub struct StatisticsSummary {
 pub struct TopMedicine {
     pub medicine_name: String,
     pub total_quantity: f64,
-    pub total_amount: f64,
+    /// 金额（整数分）
+    pub total_amount_cents: i64,
 }
 
 /// 按日趋势
@@ -306,7 +317,8 @@ pub struct TopMedicine {
 pub struct DailyTrend {
     pub date: String,
     pub prescription_count: i64,
-    pub total_amount: f64,
+    /// 金额（整数分）
+    pub total_amount_cents: i64,
 }
 
 /// 统计数据
@@ -323,7 +335,8 @@ pub struct DoctorStat {
     /// 开方人姓名（未署名时显示"未署名"）
     pub created_by: String,
     pub prescription_count: i64,
-    pub total_amount: f64,
+    /// 金额（整数分）
+    pub total_amount_cents: i64,
 }
 
 /// 收款方式小计（日结用）
@@ -332,7 +345,8 @@ pub struct PaymentMethodSummary {
     /// cash/wechat/alipay/transfer/other
     pub method: String,
     pub count: i64,
-    pub total_amount: f64,
+    /// 小计（整数分）
+    pub total_amount_cents: i64,
 }
 
 /// 日结明细行（一笔收款）
@@ -341,7 +355,8 @@ pub struct SettlementItem {
     pub payment_id: i64,
     pub prescription_id: i64,
     pub patient_name: String,
-    pub amount: f64,
+    /// 收款金额（整数分）
+    pub amount_cents: i64,
     pub method: String,
     pub paid_at: Option<String>,
     pub operator: String,
@@ -352,15 +367,18 @@ pub struct SettlementItem {
 pub struct DailySettlement {
     pub date: String,
     pub received_count: i64,
-    pub received_total: f64,
+    /// 已收合计（整数分）
+    pub received_total_cents: i64,
     /// 当日开处方但未收款（挂账/待收；已作废收款同样视为待收）
     pub pending_count: i64,
-    pub pending_total: f64,
+    /// 待收合计（整数分）
+    pub pending_total_cents: i64,
     /// 当日作废的收款（按作废时间归日）：笔数与金额
     #[serde(default)]
     pub voided_count: i64,
+    /// 作废合计（整数分）
     #[serde(default)]
-    pub voided_total: f64,
+    pub voided_total_cents: i64,
     pub by_method: Vec<PaymentMethodSummary>,
     pub items: Vec<SettlementItem>,
 }
@@ -426,7 +444,8 @@ pub struct ExpiringBatch {
     pub expiry_date: String,
     pub quantity: f64,
     pub unit: String,
-    pub price: f64,
+    /// 单价（整数分）
+    pub price_cents: i64,
 }
 
 // ==================== 自动更新 ====================
@@ -548,7 +567,8 @@ pub struct Patient {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PatientStatistics {
     pub prescription_count: i64,
-    pub total_amount: f64,
+    /// 消费总额（整数分）
+    pub total_amount_cents: i64,
     pub first_visit: Option<String>,
     pub last_visit: Option<String>,
 }

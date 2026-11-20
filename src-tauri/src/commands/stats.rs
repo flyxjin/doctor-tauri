@@ -15,9 +15,10 @@ pub fn get_dashboard_data(state: State<'_, DbState>) -> Result<DashboardData, St
     let prescription_count: i64 = conn
         .query_row("SELECT COUNT(*) FROM prescriptions", (), |row| row.get(0))
         .map_err(|e| e.to_string())?;
-    let total_stock_value: f64 = conn
+    // 库存总值 = Σ(克数 × 单价分)，聚合后统一四舍五入到整分
+    let total_stock_value_cents: Cents = conn
         .query_row(
-            "SELECT COALESCE(SUM(quantity*price),0) FROM inventory",
+            "SELECT CAST(ROUND(COALESCE(SUM(quantity*price_cents),0)) AS INTEGER) FROM inventory",
             (),
             |row| row.get(0),
         )
@@ -69,7 +70,7 @@ pub fn get_dashboard_data(state: State<'_, DbState>) -> Result<DashboardData, St
 
     let recent_prescriptions: Vec<Prescription> = {
         let mut stmt = conn.prepare(
-            "SELECT id, patient_name, patient_age, patient_gender, diagnosis, total_amount, created_by, created_at, patient_id, dosage_count, usage_method, follow_up_days
+            "SELECT id, patient_name, patient_age, patient_gender, diagnosis, total_amount_cents, created_by, created_at, patient_id, dosage_count, usage_method, follow_up_days
              FROM prescriptions ORDER BY id DESC LIMIT 10",
         )
         .map_err(|e| e.to_string())?;
@@ -85,22 +86,22 @@ pub fn get_dashboard_data(state: State<'_, DbState>) -> Result<DashboardData, St
 
     // 今日开方数与销售收入。created_at 是**本地业务日期**（见 create_prescription），
     // 直接与本地「今天」的日期比较即可；不能再套 'localtime'（本地时间再转本地会二次偏移）
-    let (today_prescription_count, today_revenue): (i64, f64) = {
+    let (today_prescription_count, today_revenue_cents): (i64, Cents) = {
         let mut stmt = conn
             .prepare(
-                "SELECT COUNT(*), COALESCE(SUM(total_amount), 0)
+                "SELECT COUNT(*), COALESCE(SUM(total_amount_cents), 0)
              FROM prescriptions
              WHERE date(created_at) = date('now', 'localtime')",
             )
             .map_err(|e| e.to_string())?;
-        stmt.query_row((), |row| Ok((row.get::<_, i64>(0)?, row.get::<_, f64>(1)?)))
+        stmt.query_row((), |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Cents>(1)?)))
             .map_err(|e| e.to_string())?
     };
 
     // 近 7 天每日营收与处方数趋势（供前端趋势图使用；分组日期同为本地口径）
     let daily_trend: Vec<DashboardDailyTrend> = {
         let mut stmt = conn.prepare(
-            "SELECT date(created_at) as d, COALESCE(SUM(total_amount),0), COUNT(*)
+            "SELECT date(created_at) as d, COALESCE(SUM(total_amount_cents),0), COUNT(*)
              FROM prescriptions
              WHERE date(created_at) BETWEEN date('now', 'localtime', '-6 days') AND date('now', 'localtime')
              GROUP BY d ORDER BY d ASC",
@@ -110,7 +111,7 @@ pub fn get_dashboard_data(state: State<'_, DbState>) -> Result<DashboardData, St
             .query_map((), |row| {
                 Ok(DashboardDailyTrend {
                     date: row.get(0)?,
-                    revenue: row.get(1)?,
+                    revenue_cents: row.get(1)?,
                     prescription_count: row.get(2)?,
                 })
             })
@@ -130,12 +131,12 @@ pub fn get_dashboard_data(state: State<'_, DbState>) -> Result<DashboardData, St
     Ok(DashboardData {
         medicine_count,
         prescription_count,
-        total_stock_value,
+        total_stock_value_cents,
         low_stock_count,
         low_stock_list,
         recent_prescriptions,
         today_prescription_count,
-        today_revenue,
+        today_revenue_cents,
         daily_trend,
         follow_ups,
     })
@@ -188,10 +189,10 @@ pub fn get_statistics(
 ) -> Result<StatisticsData, String> {
     let conn = state.lock()?;
 
-    let (prescription_count, total_amount): (i64, f64) = conn
+    let (prescription_count, total_amount_cents): (i64, Cents) = conn
         .query_row(
             // created_at 为本地业务日期，前端传入的也是本地日期区间，直接按日期比较
-            "SELECT COUNT(*), COALESCE(SUM(total_amount),0) FROM prescriptions WHERE date(created_at) BETWEEN date(?1) AND date(?2)",
+            "SELECT COUNT(*), COALESCE(SUM(total_amount_cents),0) FROM prescriptions WHERE date(created_at) BETWEEN date(?1) AND date(?2)",
             params![&start_date, &end_date],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -207,22 +208,23 @@ pub fn get_statistics(
         )
         .map_err(|e| e.to_string())?;
 
-    let avg_amount = if prescription_count > 0 {
-        total_amount / prescription_count as f64
+    // 客单价 = 总额 / 单数，整数分按「四舍五入到分」处理
+    let avg_amount_cents = if prescription_count > 0 {
+        (total_amount_cents + prescription_count / 2) / prescription_count
     } else {
-        0.0
+        0
     };
     let summary = StatisticsSummary {
         prescription_count,
-        total_amount,
+        total_amount_cents,
         medicine_kinds,
-        avg_amount,
+        avg_amount_cents,
     };
 
     let top_medicines: Vec<TopMedicine> = {
         let mut stmt = conn
             .prepare(
-                "SELECT pi.medicine_name, SUM(pi.quantity) AS q, SUM(pi.amount) AS amt
+                "SELECT pi.medicine_name, SUM(pi.quantity) AS q, SUM(pi.amount_cents) AS amt
              FROM prescription_items pi JOIN prescriptions p ON pi.prescription_id=p.id
              WHERE date(p.created_at) BETWEEN date(?1) AND date(?2)
              GROUP BY pi.medicine_name ORDER BY amt DESC LIMIT 10",
@@ -233,7 +235,7 @@ pub fn get_statistics(
                 Ok(TopMedicine {
                     medicine_name: row.get::<_, Option<String>>(0)?.unwrap_or_default(),
                     total_quantity: row.get::<_, Option<f64>>(1)?.unwrap_or(0.0),
-                    total_amount: row.get::<_, Option<f64>>(2)?.unwrap_or(0.0),
+                    total_amount_cents: row.get::<_, Option<i64>>(2)?.unwrap_or(0),
                 })
             })
             .map_err(|e| e.to_string())?;
@@ -247,7 +249,7 @@ pub fn get_statistics(
     let daily_trend: Vec<DailyTrend> = {
         let mut stmt = conn
             .prepare(
-                "SELECT date(created_at) AS d, COUNT(*) AS c, COALESCE(SUM(total_amount),0) AS a
+                "SELECT date(created_at) AS d, COUNT(*) AS c, COALESCE(SUM(total_amount_cents),0) AS a
              FROM prescriptions
              WHERE date(created_at) BETWEEN date(?1) AND date(?2)
              GROUP BY d ORDER BY d ASC",
@@ -258,7 +260,7 @@ pub fn get_statistics(
                 Ok(DailyTrend {
                     date: row.get::<_, Option<String>>(0)?.unwrap_or_default(),
                     prescription_count: row.get(1)?,
-                    total_amount: row.get(2)?,
+                    total_amount_cents: row.get(2)?,
                 })
             })
             .map_err(|e| e.to_string())?;
@@ -288,7 +290,7 @@ pub fn get_doctor_stats(
         .prepare(
             "SELECT COALESCE(NULLIF(created_by,''),'未署名') AS doctor,
                     COUNT(*) AS cnt,
-                    COALESCE(SUM(total_amount),0) AS amt
+                    COALESCE(SUM(total_amount_cents),0) AS amt
              FROM prescriptions
              WHERE date(created_at) BETWEEN date(?1) AND date(?2)
              GROUP BY doctor ORDER BY cnt DESC LIMIT 20",
@@ -299,7 +301,7 @@ pub fn get_doctor_stats(
             Ok(DoctorStat {
                 created_by: row.get(0)?,
                 prescription_count: row.get(1)?,
-                total_amount: row.get(2)?,
+                total_amount_cents: row.get(2)?,
             })
         })
         .map_err(|e| e.to_string())?;

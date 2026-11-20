@@ -12,21 +12,28 @@ pub(crate) const PAYMENT_METHODS: &[&str] = &["cash", "wechat", "alipay", "trans
 #[tauri::command]
 pub fn record_payment(
     prescription_id: i64,
-    amount: f64,
+    amount_cents: Cents,
     method: String,
     operator: Option<String>,
     notes: Option<String>,
     state: State<'_, DbState>,
 ) -> Result<i64, String> {
     let conn = state.lock()?;
-    record_payment_impl(&conn, prescription_id, amount, method, operator, notes)
+    record_payment_impl(
+        &conn,
+        prescription_id,
+        amount_cents,
+        method,
+        operator,
+        notes,
+    )
 }
 
 /// record_payment 的可测核心
 pub(crate) fn record_payment_impl(
     conn: &Connection,
     prescription_id: i64,
-    amount: f64,
+    amount_cents: Cents,
     method: String,
     operator: Option<String>,
     notes: Option<String>,
@@ -35,9 +42,9 @@ pub(crate) fn record_payment_impl(
         return Err(format!("未知收款方式: {method}"));
     }
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
-    let (patient, receivable): (String, f64) = tx
+    let (patient, receivable_cents): (String, Cents) = tx
         .query_row(
-            "SELECT patient_name, total_amount FROM prescriptions WHERE id=?1",
+            "SELECT patient_name, total_amount_cents FROM prescriptions WHERE id=?1",
             params![prescription_id],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
@@ -48,13 +55,15 @@ pub(crate) fn record_payment_impl(
     // 实收金额校验（P1 修复）：
     // - 0 元收款会让「待收」判定（NOT EXISTS payments）误认为已结清，必须在入口拒绝；
     // - 超过应收金额说明录入有误（抹零只允许向下），宁可报错也不写脏账。
-    // 0.01 容差用于兼容浮点显示与四舍五入。
-    if amount <= 0.0 {
+    // 金额为整数分，使用精确整数比较，不再保留浮点容差。
+    if amount_cents <= 0 {
         return Err("收款金额必须大于 0（0 元收款会被误判为已结清）".to_string());
     }
-    if amount > receivable + 0.01 {
+    if amount_cents > receivable_cents {
         return Err(format!(
-            "收款金额不能超过应收金额 ¥{receivable:.2}（实收 ¥{amount:.2}）"
+            "收款金额不能超过应收金额 ¥{}（实收 ¥{}）",
+            format_cents(receivable_cents),
+            format_cents(amount_cents)
         ));
     }
 
@@ -64,13 +73,13 @@ pub(crate) fn record_payment_impl(
     // paid_at 刷新为本次时间（重新收款是新的收入事实）。作废留痕（voided_at/
     // voided_by/void_reason）**刻意保留**：作废是对账事实，日结按作废日长期可见。
     tx.execute(
-        "INSERT INTO payments (prescription_id, amount, method, operator, notes) VALUES (?1,?2,?3,?4,?5)
+        "INSERT INTO payments (prescription_id, amount_cents, method, operator, notes) VALUES (?1,?2,?3,?4,?5)
          ON CONFLICT(prescription_id) DO UPDATE SET
-           amount=excluded.amount, method=excluded.method,
+           amount_cents=excluded.amount_cents, method=excluded.method,
            operator=excluded.operator, notes=excluded.notes,
            status='ok',
            paid_at=CASE WHEN payments.status='void' THEN datetime('now') ELSE payments.paid_at END",
-        params![prescription_id, amount, &method, operator, notes],
+        params![prescription_id, amount_cents, &method, operator, notes],
     )
     .map_err(|e| format!("记录收款失败: {e}"))?;
 
@@ -90,7 +99,9 @@ pub(crate) fn record_payment_impl(
         "payment",
         id,
         &format!(
-            "收款: 患者 {patient} 处方#{prescription_id}（应收 ¥{receivable:.2}）实收 ¥{amount:.2} [{method}]{}",
+            "收款: 患者 {patient} 处方#{prescription_id}（应收 ¥{}）实收 ¥{} [{method}]{}",
+            format_cents(receivable_cents),
+            format_cents(amount_cents),
             if op.is_empty() { String::new() } else { format!(" 操作人 {op}") }
         ),
     )?;
@@ -208,7 +219,7 @@ pub(crate) fn get_daily_settlement_impl(
     {
         let mut stmt = conn
             .prepare(
-                "SELECT pay.id, pay.prescription_id, p.patient_name, pay.amount, pay.method, pay.paid_at, pay.operator
+                "SELECT pay.id, pay.prescription_id, p.patient_name, pay.amount_cents, pay.method, pay.paid_at, pay.operator
                  FROM payments pay JOIN prescriptions p ON p.id = pay.prescription_id
                  WHERE pay.status = 'ok'
                    AND pay.paid_at >= datetime(?1, 'utc') AND pay.paid_at < datetime(?2, 'utc')
@@ -221,7 +232,7 @@ pub(crate) fn get_daily_settlement_impl(
                     payment_id: row.get(0)?,
                     prescription_id: row.get(1)?,
                     patient_name: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
-                    amount: row.get::<_, Option<f64>>(3)?.unwrap_or(0.0),
+                    amount_cents: row.get::<_, Option<i64>>(3)?.unwrap_or(0),
                     method: row.get::<_, Option<String>>(4)?.unwrap_or_default(),
                     paid_at: row.get(5)?,
                     operator: row.get::<_, Option<String>>(6)?.unwrap_or_default(),
@@ -234,32 +245,28 @@ pub(crate) fn get_daily_settlement_impl(
     }
 
     // 按方式小计（基于已查明细汇总，避免二次查询）
-    let received_total = round_amount(items.iter().map(|i| i.amount).sum());
+    let received_total_cents: Cents = items.iter().map(|i| i.amount_cents).sum();
     let received_count = items.len() as i64;
     let mut by_method: Vec<PaymentMethodSummary> = Vec::new();
     for i in &items {
         if let Some(m) = by_method.iter_mut().find(|m| m.method == i.method) {
             m.count += 1;
-            m.total_amount = round_amount(m.total_amount + i.amount);
+            m.total_amount_cents += i.amount_cents;
         } else {
             by_method.push(PaymentMethodSummary {
                 method: i.method.clone(),
                 count: 1,
-                total_amount: round_amount(i.amount),
+                total_amount_cents: i.amount_cents,
             });
         }
     }
-    by_method.sort_by(|a, b| {
-        b.total_amount
-            .partial_cmp(&a.total_amount)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
+    by_method.sort_by_key(|m| std::cmp::Reverse(m.total_amount_cents));
 
     // 当日开方未收款（挂账/待收）：created_at 为本地业务日期，直接按本地日期比较；
     // 判定条件是「没有**有效**收款记录」——已作废的收款同样视为待收（017 迁移）
-    let (pending_count, pending_total): (i64, f64) = conn
+    let (pending_count, pending_total_cents): (i64, Cents) = conn
         .query_row(
-            "SELECT COUNT(*), COALESCE(SUM(total_amount),0)
+            "SELECT COUNT(*), COALESCE(SUM(total_amount_cents),0)
              FROM prescriptions p
              WHERE date(p.created_at) = date(?1)
                AND NOT EXISTS (SELECT 1 FROM payments pay WHERE pay.prescription_id = p.id AND pay.status = 'ok')",
@@ -271,9 +278,9 @@ pub(crate) fn get_daily_settlement_impl(
     // 当日作废的收款（按作废时间 voided_at 归日，UTC 口径换算同上，半开区间）：
     // 单独汇总供对账——日结时若与收银实收对不上，先看是否有作废。
     // 不筛 status：冲正后（status 回 'ok'）该笔作废历史仍归属其作废当日。
-    let (voided_count, voided_total): (i64, f64) = conn
+    let (voided_count, voided_total_cents): (i64, Cents) = conn
         .query_row(
-            "SELECT COUNT(*), COALESCE(SUM(amount),0)
+            "SELECT COUNT(*), COALESCE(SUM(amount_cents),0)
              FROM payments
              WHERE voided_at >= datetime(?1, 'utc') AND voided_at < datetime(?2, 'utc')",
             params![&date, &next_day],
@@ -284,11 +291,11 @@ pub(crate) fn get_daily_settlement_impl(
     Ok(DailySettlement {
         date,
         received_count,
-        received_total,
+        received_total_cents,
         pending_count,
-        pending_total: round_amount(pending_total),
+        pending_total_cents,
         voided_count,
-        voided_total: round_amount(voided_total),
+        voided_total_cents,
         by_method,
         items,
     })

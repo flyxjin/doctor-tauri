@@ -78,7 +78,17 @@ pub(crate) const MIGRATIONS: &[(&str, &str)] = &[
         "017_payment_void_followup",
         include_str!("../migrations/017_payment_void_followup.sql"),
     ),
+    (
+        "018_money_to_cents",
+        include_str!("../migrations/018_money_to_cents.sql"),
+    ),
 ];
+
+/// 迁移文件首行标记：需要在该迁移执行前后于**事务外**临时关闭外键。
+///
+/// SQLite 的 `PRAGMA foreign_keys` 在事务内无效，而「重建表」迁移必须
+/// `DROP TABLE` 旧表——开着外键时会触发级联删除（如 inventory 的批次回扣表）。
+const FK_OFF_MARKER: &str = "-- @foreign_keys=off";
 
 /// 统一的连接级 PRAGMA 调优配置（new/reopen 共用，避免两处配置漂移）
 ///
@@ -100,6 +110,8 @@ const CONNECTION_PRAGMAS: &str = "PRAGMA foreign_keys = ON;\
 /// 数据库状态：持有单个 SQLite 连接，通过 Mutex 序列化访问
 pub struct DbState {
     conn: Mutex<Connection>,
+    /// 数据库文件路径（`:memory:` 表示内存库，迁移前不做文件备份）
+    path: std::path::PathBuf,
 }
 
 /// 打开连接并应用统一 PRAGMA（新建 / 重开 / 还原后重开共用，避免配置漂移）
@@ -118,6 +130,7 @@ impl DbState {
         let conn = open_connection(path)?;
         Ok(Self {
             conn: Mutex::new(conn),
+            path: path.to_path_buf(),
         })
     }
 
@@ -127,7 +140,10 @@ impl DbState {
     /// 1. 创建 `schema_migrations` 表（若不存在）记录已应用的迁移版本
     /// 2. 遍历编译期嵌入的 `MIGRATIONS` 数组（按文件名升序）
     /// 3. 对每个文件，若 `schema_migrations` 中已存在该 version 则跳过
-    /// 4. 否则在事务内执行 SQL 并写入 `schema_migrations`
+    /// 4. 文件库在执行前自动生成 `pre_migration_<version>_<时间戳>.db` 备份
+    /// 5. 文件首行标记 `-- @foreign_keys=off` 时，事务外关闭外键；提交前用
+    ///    `pragma_foreign_key_check` 校验，有孤立引用则回滚，随后恢复外键
+    /// 6. 迁移 SQL 与 `schema_migrations` 记录在同一事务内提交，保证原子性
     ///
     /// 该方法幂等：多次调用不会重复执行已应用的迁移。
     pub fn run_migrations(&self) -> Result<(), String> {
@@ -155,20 +171,77 @@ impl DbState {
                 continue;
             }
 
-            // 在事务内执行迁移 + 记录，确保原子性
-            let tx = conn
-                .unchecked_transaction()
-                .map_err(|e| format!("开启事务失败: {e}"))?;
-            tx.execute_batch(sql)
-                .map_err(|e| format!("执行迁移 {version} 失败: {e}"))?;
-            tx.execute(
-                "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, datetime('now'))",
-                rusqlite::params![version],
-            )
-            .map_err(|e| format!("记录迁移 {version} 状态失败: {e}"))?;
-            tx.commit()
-                .map_err(|e| format!("提交迁移 {version} 事务失败: {e}"))?;
+            self.backup_before_migration(&conn, version)?;
+
+            // 重建表迁移需要临时关闭外键，否则 DROP TABLE 会级联删除子表数据
+            let fk_off = sql.lines().any(|line| line.trim() == FK_OFF_MARKER);
+            if fk_off {
+                conn.execute_batch("PRAGMA foreign_keys = OFF;")
+                    .map_err(|e| format!("关闭外键失败（{version}）: {e}"))?;
+            }
+
+            let applied = Self::apply_migration(&conn, version, sql, fk_off);
+
+            if fk_off {
+                conn.execute_batch("PRAGMA foreign_keys = ON;")
+                    .map_err(|e| format!("恢复外键失败（{version}）: {e}"))?;
+            }
+            applied?;
         }
+        Ok(())
+    }
+
+    /// 迁移前备份（仅文件库）：`pre_migration_<version>_<时间戳>.db`
+    ///
+    /// 用 `VACUUM INTO` 生成一致性快照（包含已提交的 WAL 内容），无需停写。
+    /// 备份失败则中止迁移；迁移失败时该文件保留，作为回滚来源。
+    fn backup_before_migration(&self, conn: &Connection, version: &str) -> Result<(), String> {
+        if self.path.as_os_str() == ":memory:" {
+            return Ok(());
+        }
+        let stamp = chrono::Local::now().format("%Y%m%d_%H%M%S");
+        let dir = self.path.parent().unwrap_or_else(|| Path::new("."));
+        let target = dir.join(format!("pre_migration_{version}_{stamp}.db"));
+        if target.exists() {
+            return Ok(());
+        }
+        let escaped = target.to_string_lossy().replace('\'', "''");
+        conn.execute_batch(&format!("VACUUM INTO '{escaped}'"))
+            .map_err(|e| format!("迁移前备份失败（{version}），已中止迁移: {e}"))?;
+        Ok(())
+    }
+
+    /// 在事务内执行单个迁移并记录版本；`verify_fk` 为真时提交前检查外键孤立引用。
+    fn apply_migration(
+        conn: &Connection,
+        version: &str,
+        sql: &str,
+        verify_fk: bool,
+    ) -> Result<(), String> {
+        let tx = conn
+            .unchecked_transaction()
+            .map_err(|e| format!("开启事务失败: {e}"))?;
+        tx.execute_batch(sql)
+            .map_err(|e| format!("执行迁移 {version} 失败: {e}"))?;
+        tx.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, datetime('now'))",
+            rusqlite::params![version],
+        )
+        .map_err(|e| format!("记录迁移 {version} 状态失败: {e}"))?;
+        if verify_fk {
+            let violations: i64 = tx
+                .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |row| {
+                    row.get(0)
+                })
+                .map_err(|e| format!("外键检查失败（{version}）: {e}"))?;
+            if violations != 0 {
+                return Err(format!(
+                    "迁移 {version} 后存在 {violations} 处外键孤立引用，已回滚"
+                ));
+            }
+        }
+        tx.commit()
+            .map_err(|e| format!("提交迁移 {version} 事务失败: {e}"))?;
         Ok(())
     }
 
@@ -373,14 +446,14 @@ mod tests {
         let medicine_id = conn.last_insert_rowid();
         // 插入库存
         conn.execute(
-            "INSERT INTO inventory (medicine_id, quantity, unit, price, min_stock) VALUES (?1, 200, 'g', 50.5, 30)",
+            "INSERT INTO inventory (medicine_id, quantity, unit, price_cents, min_stock) VALUES (?1, 200, 'g', 5050, 30)",
             params![medicine_id],
         )
         .unwrap();
         // 联表查询
-        let (mname, qty, price): (String, f64, f64) = conn
+        let (mname, qty, price_cents): (String, f64, i64) = conn
             .query_row(
-                "SELECT m.name, i.quantity, i.price FROM inventory i \
+                "SELECT m.name, i.quantity, i.price_cents FROM inventory i \
                  JOIN medicines m ON i.medicine_id = m.id \
                  WHERE i.medicine_id = ?1",
                 params![medicine_id],
@@ -389,7 +462,7 @@ mod tests {
             .unwrap();
         assert_eq!(mname, "fk_test_medicine");
         assert_eq!(qty, 200.0);
-        assert_eq!(price, 50.5);
+        assert_eq!(price_cents, 5050);
     }
 
     /// 测试外键 CASCADE 删除：删除药材后 inventory 自动删除
@@ -405,7 +478,7 @@ mod tests {
         .unwrap();
         let medicine_id = conn.last_insert_rowid();
         conn.execute(
-            "INSERT INTO inventory (medicine_id, quantity, unit, price, min_stock) VALUES (?1, 100, 'g', 50, 10)",
+            "INSERT INTO inventory (medicine_id, quantity, unit, price_cents, min_stock) VALUES (?1, 100, 'g', 5000, 10)",
             params![medicine_id],
         )
         .unwrap();
@@ -430,6 +503,291 @@ mod tests {
             )
             .unwrap();
         assert_eq!(count_after, 0, "删除药材后库存应被级联删除");
+    }
+
+    /// 018 迁移 fixture：用 1.17.1 结构的旧库验证「重建 + ROUND + NULL 保留 + 外键检查」。
+    ///
+    /// 造数原则：金额均为两位小数（可精确对上分），另有一条 inventory_history 的
+    /// price/total_amount 均为 NULL，用于确认迁移没有把 NULL 变成 0。
+    #[test]
+    fn test_migration_018_money_to_cents() {
+        const M: i64 = 90_001;
+        let db = DbState::new(Path::new(":memory:")).expect("打开内存数据库失败");
+
+        // ---------- 1) 构造 1.17.1（017 为止）的旧库与样本数据 ----------
+        let real_sums_before: Vec<(&str, i64)> = {
+            let conn = db.lock().unwrap();
+            conn.execute_batch(
+                "CREATE TABLE schema_migrations (
+                    version TEXT PRIMARY KEY,
+                    applied_at TEXT NOT NULL
+                );",
+            )
+            .unwrap();
+            for (version, sql) in &MIGRATIONS[..MIGRATIONS.len() - 1] {
+                conn.execute_batch(sql)
+                    .unwrap_or_else(|e| panic!("预置迁移 {version} 失败: {e}"));
+                conn.execute(
+                    "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, datetime('now'))",
+                    params![version],
+                )
+                .unwrap();
+            }
+            conn.execute_batch(&format!(
+                r#"
+                INSERT INTO medicines (id, name) VALUES ({M}, '迁移测试药材');
+                INSERT INTO inventory (id, medicine_id, batch_no, quantity, unit, price, min_stock)
+                    VALUES (90001, {M}, 'B1', 100.0, 'g', 12.34, 10),
+                           (90002, {M}, 'B2', 50.0, 'g', 0.07, 0);
+                INSERT INTO prescriptions (id, patient_name, total_amount)
+                    VALUES (90001, '迁移测试', 1999.99), (90002, '零金额', 0.0);
+                INSERT INTO prescription_items
+                    (id, prescription_id, medicine_id, medicine_name, quantity, unit, price, amount, batch_id)
+                    VALUES (90001, 90001, {M}, '迁移测试药材', 10.0, 'g', 12.34, 123.40, 90001);
+                INSERT INTO inventory_history
+                    (id, medicine_id, medicine_name, type, quantity, price, total_amount, batch_id)
+                    VALUES (90001, {M}, '迁移测试药材', '入库', 100.0, 12.34, 1234.00, 90001),
+                           (90002, {M}, '迁移测试药材', '盘点', 5.0, NULL, NULL, NULL);
+                INSERT INTO payments (id, prescription_id, amount, method, paid_at)
+                    VALUES (90001, 90001, 1999.00, 'cash', datetime('now'));
+                INSERT INTO prescription_item_batches (id, prescription_item_id, batch_id, quantity, price)
+                    VALUES (90001, 90001, 90001, 10.0, 12.34);
+                "#
+            ))
+            .unwrap();
+
+            let cents = |table: &str, column: &str| -> i64 {
+                conn.query_row(
+                    &format!(
+                        "SELECT CAST(COALESCE(SUM(ROUND({column} * 100)), 0) AS INTEGER) FROM {table}"
+                    ),
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap()
+            };
+            vec![
+                ("inventory.price", cents("inventory", "price")),
+                (
+                    "prescriptions.total_amount",
+                    cents("prescriptions", "total_amount"),
+                ),
+                (
+                    "prescription_items.price",
+                    cents("prescription_items", "price"),
+                ),
+                (
+                    "prescription_items.amount",
+                    cents("prescription_items", "amount"),
+                ),
+                (
+                    "inventory_history.price",
+                    cents("inventory_history", "price"),
+                ),
+                (
+                    "inventory_history.total_amount",
+                    cents("inventory_history", "total_amount"),
+                ),
+                ("payments.amount", cents("payments", "amount")),
+                (
+                    "prescription_item_batches.price",
+                    cents("prescription_item_batches", "price"),
+                ),
+            ]
+        };
+
+        // ---------- 2) 执行 018 ----------
+        db.run_migrations().expect("018 迁移应成功");
+        // 幂等：再次执行不报错、不重复应用
+        db.run_migrations().expect("重复执行迁移应成功");
+
+        let conn = db.lock().unwrap();
+
+        // ---------- 3) 列类型：8 个金额列变 INTEGER，quantity/min_stock 仍为 REAL ----------
+        let column_type = |table: &str, column: &str| -> Option<String> {
+            conn.query_row(
+                &format!("SELECT type FROM pragma_table_info('{table}') WHERE name = ?1"),
+                params![column],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .unwrap()
+        };
+        for (table, column) in [
+            ("inventory", "price_cents"),
+            ("prescriptions", "total_amount_cents"),
+            ("prescription_items", "price_cents"),
+            ("prescription_items", "amount_cents"),
+            ("inventory_history", "price_cents"),
+            ("inventory_history", "total_amount_cents"),
+            ("payments", "amount_cents"),
+            ("prescription_item_batches", "price_cents"),
+        ] {
+            assert_eq!(
+                column_type(table, column).as_deref(),
+                Some("INTEGER"),
+                "{table}.{column} 应为 INTEGER"
+            );
+        }
+        for (table, column) in [
+            ("inventory", "quantity"),
+            ("inventory", "min_stock"),
+            ("prescription_items", "quantity"),
+            ("prescription_item_batches", "quantity"),
+        ] {
+            assert_eq!(
+                column_type(table, column).as_deref(),
+                Some("REAL"),
+                "{table}.{column} 应保持 REAL"
+            );
+        }
+        for (table, column) in [
+            ("inventory", "price"),
+            ("prescriptions", "total_amount"),
+            ("prescription_items", "amount"),
+            ("inventory_history", "total_amount"),
+            ("payments", "amount"),
+            ("prescription_item_batches", "price"),
+        ] {
+            assert_eq!(column_type(table, column), None, "{table}.{column} 应已移除");
+        }
+
+        // ---------- 4) 逐行金额：ROUND(x*100)，NULL 保持 NULL ----------
+        let inv: Vec<i64> = conn
+            .prepare("SELECT price_cents FROM inventory WHERE id IN (90001, 90002) ORDER BY id")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert_eq!(inv, vec![1234, 7]);
+
+        let total: i64 = conn
+            .query_row("SELECT total_amount_cents FROM prescriptions WHERE id = 90001", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(total, 199_999);
+
+        let (price_cents, amount_cents): (i64, i64) = conn
+            .query_row(
+                "SELECT price_cents, amount_cents FROM prescription_items WHERE id = 90001",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((price_cents, amount_cents), (1234, 12_340));
+
+        let (history_total, history_price): (Option<i64>, Option<i64>) = conn
+            .query_row(
+                "SELECT total_amount_cents, price_cents FROM inventory_history WHERE id = 90001",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((history_total, history_price), (Some(123_400), Some(1234)));
+
+        let null_row: (Option<i64>, Option<i64>) = conn
+            .query_row(
+                "SELECT price_cents, total_amount_cents FROM inventory_history WHERE id = 90002",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(null_row, (None, None), "NULL 金额不得被 COALESCE 成 0");
+
+        let paid: i64 = conn
+            .query_row("SELECT amount_cents FROM payments WHERE id = 90001", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(paid, 199_900);
+
+        let batch_price: i64 = conn
+            .query_row(
+                "SELECT price_cents FROM prescription_item_batches WHERE id = 90001",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(batch_price, 1234);
+
+        // 非金额列未受影响
+        let qty: f64 = conn
+            .query_row("SELECT quantity FROM inventory WHERE id = 90001", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(qty, 100.0);
+        let follow_up: Option<i64> = conn
+            .query_row("SELECT follow_up_days FROM prescriptions WHERE id = 90001", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(follow_up, None);
+        let dosage: i64 = conn
+            .query_row("SELECT dosage_count FROM prescriptions WHERE id = 90001", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(dosage, 1);
+
+        // ---------- 5) 逐表金额对账：迁移后分汇总 == 迁移前逐行 ROUND 汇总 ----------
+        for (field, before) in &real_sums_before {
+            let (table, column) = field.split_once('.').unwrap();
+            let cents_column = match column {
+                "price" | "amount" => format!("{column}_cents"),
+                "total_amount" => "total_amount_cents".to_string(),
+                other => panic!("未预期的金额列: {other}"),
+            };
+            let after: i64 = conn
+                .query_row(
+                    &format!("SELECT COALESCE(SUM({cents_column}), 0) FROM {table}"),
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(after, *before, "{field} 迁移前后金额不一致");
+        }
+
+        // ---------- 6) 外键：检查通过、约束仍生效 ----------
+        let violations: i64 = conn
+            .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(violations, 0, "迁移后不应存在孤立外键引用");
+        let fk_on: i64 = conn.query_row("PRAGMA foreign_keys", [], |r| r.get(0)).unwrap();
+        assert_eq!(fk_on, 1, "迁移结束后外键必须恢复为 ON");
+
+        // FK 定义在重建后仍然有效：合法引用可插入，非法引用被拒绝
+        conn.execute(
+            "INSERT INTO prescription_item_batches (prescription_item_id, batch_id, quantity, price_cents)
+             VALUES (90001, 90002, 1.0, 100)",
+            [],
+        )
+        .unwrap();
+        assert!(
+            conn.execute(
+                "INSERT INTO prescription_item_batches (prescription_item_id, batch_id, quantity, price_cents)
+                 VALUES (90001, 123456, 1.0, 100)",
+                [],
+            )
+            .is_err(),
+            "非法 batch_id 应违反外键约束"
+        );
+
+        // ---------- 7) 迁移记录 ----------
+        let applied: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM schema_migrations WHERE version = '018_money_to_cents'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(applied, 1);
+        let total_applied: i64 = conn
+            .query_row("SELECT COUNT(*) FROM schema_migrations", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(total_applied as usize, MIGRATIONS.len());
     }
 
     /// 测试种子数据已被迁移脚本插入：300 味种子药材 + 19 味补充药材 + 81 味扩充药材 = 400 味

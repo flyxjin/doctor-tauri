@@ -7,7 +7,7 @@
 //
 // 模块布局（按业务域，文件内条目统一 pub(crate) 经此处 re-export 给 lib.rs 与兄弟模块）：
 // ------------------------------------------------------------
-// [共享]   log_operation / round_amount / yuan_to_cents / cents_mul / validate_ymd /
+// [共享]   log_operation / yuan_to_cents / cents_mul / format_cents / validate_ymd /
 //          html_escape / compute_file_sha256 / normalize_local_datetime / map_*_row 行映射
 // [药材]   medicine.rs          药材 CRUD 与引用校验
 // [库存]   inventory.rs         批次出入库 / FEFO（select_batches_fefo）/ 盘点 / 调价 / 效期
@@ -49,26 +49,17 @@ pub(crate) fn log_operation(
     Ok(())
 }
 
-/// 金额四舍五入到分（避免浮点精度累积误差）
-///
-/// 财务计算关键点：每次乘法后立即四舍五入，避免误差累积
-pub(crate) fn round_amount(amount: f64) -> f64 {
-    (amount * 100.0).round() / 100.0
-}
-
-// ==================== 金额整数分工具（P0：仅提供工具，行为不变） ====================
+// ==================== 金额整数分工具 ====================
 
 /// 金额的整数分表示（1 元 = 100 分）
 ///
-/// P1 起数据库列与 IPC 统一使用该单位；本阶段不改动任何现有 f64 字段与命令。
-#[allow(dead_code)] // P1（金额整数分迁移）启用
+/// 数据库列与 IPC 统一使用该单位；业务计算全程使用整数分。
 pub(crate) type Cents = i64;
 
 /// 元 → 分：四舍五入到整分（半值远离零，与 `f64::round` 一致）
 ///
-/// 仅用于边界转换（迁移脚本、CSV 导入）。业务计算应全程使用整数分，
+/// 仅用于边界转换（CSV 导入、结构化入参）。业务计算应全程使用整数分，
 /// 不要在元上做加减乘除。
-#[allow(dead_code)] // P1 启用
 pub(crate) fn yuan_to_cents(yuan: f64) -> Cents {
     (yuan * 100.0).round() as Cents
 }
@@ -77,14 +68,20 @@ pub(crate) fn yuan_to_cents(yuan: f64) -> Cents {
 ///
 /// 数量保留 f64（克数可含小数），单价与结果均为整数分；
 /// 取整只发生在这唯一一次乘法上，避免分步舍入累积误差。
-#[allow(dead_code)] // P1 启用
 pub(crate) fn cents_mul(quantity: f64, price_cents: Cents) -> Cents {
     (quantity * price_cents as f64).round() as Cents
 }
 
+/// 分 → 元字符串（两位小数），仅用于日志与打印展示
+pub(crate) fn format_cents(cents: Cents) -> String {
+    let sign = if cents < 0 { "-" } else { "" };
+    let abs = cents.unsigned_abs();
+    format!("{sign}{}.{:02}", abs / 100, abs % 100)
+}
+
 #[cfg(test)]
 mod money_tests {
-    use super::{cents_mul, yuan_to_cents};
+    use super::{cents_mul, format_cents, yuan_to_cents};
 
     #[test]
     fn test_yuan_to_cents_basic() {
@@ -120,6 +117,14 @@ mod money_tests {
         // 单价本身即分，数量为 1 时金额应与单价完全相等（无精度损失）
         assert_eq!(cents_mul(1.0, 1999), 1999);
         assert_eq!(cents_mul(1.0, 123_456_789), 123_456_789);
+    }
+
+    #[test]
+    fn test_format_cents_two_decimals() {
+        assert_eq!(format_cents(0), "0.00");
+        assert_eq!(format_cents(7), "0.07");
+        assert_eq!(format_cents(1234), "12.34");
+        assert_eq!(format_cents(-1234), "-12.34");
     }
 }
 
@@ -221,7 +226,7 @@ pub(crate) fn map_prescription_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<
         patient_age: row.get(2)?,
         patient_gender: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
         diagnosis: row.get::<_, Option<String>>(4)?.unwrap_or_default(),
-        total_amount: row.get::<_, Option<f64>>(5)?.unwrap_or(0.0),
+        total_amount_cents: row.get::<_, Option<i64>>(5)?.unwrap_or(0),
         created_by: row.get::<_, Option<String>>(6)?.unwrap_or_default(),
         created_at: row.get(7)?,
         dosage_count: row.get::<_, Option<i64>>(9)?.unwrap_or(1),
@@ -242,8 +247,8 @@ pub(crate) fn map_prescription_item_row(
         unit: row
             .get::<_, Option<String>>(5)?
             .unwrap_or_else(|| "g".to_string()),
-        price: row.get::<_, Option<f64>>(6)?.unwrap_or(0.0),
-        amount: row.get::<_, Option<f64>>(7)?.unwrap_or(0.0),
+        price_cents: row.get::<_, Option<i64>>(6)?.unwrap_or(0),
+        amount_cents: row.get::<_, Option<i64>>(7)?.unwrap_or(0),
         batch_id: row.get(8)?,
     })
 }

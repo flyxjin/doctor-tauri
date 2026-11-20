@@ -20,6 +20,54 @@ pub(crate) fn parse_f64_or(s: &Option<String>, default: f64) -> Result<f64, Stri
     }
 }
 
+/// 把「元」字符串严格解析为整数分（1 元 = 100 分）
+///
+/// 规则：可选正号；最多两位小数；拒绝负数、非数字、科学计数法与超范围值。
+/// 空值/缺省返回 0（对可选列保持「缺失即默认」的既有行为）。
+/// 仅在 CSV 导入边界调用，入账后全程使用整数分。
+pub(crate) fn parse_yuan_to_cents(s: &Option<String>) -> Result<Cents, String> {
+    let Some(raw) = s.as_deref().map(str::trim).filter(|v| !v.is_empty()) else {
+        return Ok(0);
+    };
+    if raw.starts_with('-') {
+        return Err(format!("金额不能为负: '{raw}'"));
+    }
+    let v = raw.strip_prefix('+').unwrap_or(raw);
+    let (int_part, frac_part) = v.split_once('.').unwrap_or((v, ""));
+    if int_part.is_empty() && frac_part.is_empty() {
+        return Err(format!("无法解析金额: '{raw}'"));
+    }
+    if frac_part.len() > 2 {
+        return Err(format!("金额最多两位小数: '{raw}'"));
+    }
+    if !int_part.bytes().all(|b| b.is_ascii_digit())
+        || !frac_part.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Err(format!("无法解析金额: '{raw}'"));
+    }
+    let yuan: i64 = if int_part.is_empty() {
+        0
+    } else {
+        int_part
+            .parse()
+            .map_err(|_| format!("金额过大: '{raw}'"))?
+    };
+    let frac_cents: i64 = match frac_part.len() {
+        0 => 0,
+        1 => frac_part
+            .parse::<i64>()
+            .map_err(|_| format!("无法解析金额: '{raw}'"))?
+            * 10,
+        _ => frac_part
+            .parse::<i64>()
+            .map_err(|_| format!("无法解析金额: '{raw}'"))?,
+    };
+    yuan
+        .checked_mul(100)
+        .and_then(|c| c.checked_add(frac_cents))
+        .ok_or_else(|| format!("金额过大: '{raw}'"))
+}
+
 /// 批量导入药材：事务内 UPSERT（已存在名称则更新药材与库存，否则新建）
 #[tauri::command]
 pub fn batch_import_medicines(
@@ -78,10 +126,10 @@ pub fn batch_import_medicines(
                 continue;
             }
         };
-        let price = match parse_f64_or(&rec.price, 0.0) {
+        let price_cents = match parse_yuan_to_cents(&rec.price) {
             Ok(v) => v,
             Err(e) => {
-                errors.push(format!("第{row_no}行 ({name}): price {e}"));
+                errors.push(format!("第{row_no}行 ({name}): price(元) {e}"));
                 continue;
             }
         };
@@ -121,14 +169,14 @@ pub fn batch_import_medicines(
                 }
                 let batch_no = format!("导入批次-{import_ts}-{row_no}");
                 tx.execute(
-                    "INSERT INTO inventory (medicine_id, batch_no, production_date, expiry_date, quantity, unit, price, min_stock) VALUES (?1,?2,NULL,NULL,?3,?4,?5,?6)",
-                    params![id, &batch_no, quantity, &unit, price, min_stock],
+                    "INSERT INTO inventory (medicine_id, batch_no, production_date, expiry_date, quantity, unit, price_cents, min_stock) VALUES (?1,?2,NULL,NULL,?3,?4,?5,?6)",
+                    params![id, &batch_no, quantity, &unit, price_cents, min_stock],
                 ).map_err(|e| format!("创建库存批次失败: {e}"))?;
                 let inv_id = tx.last_insert_rowid();
                 // 写入库历史，保持审计轨迹完整
                 tx.execute(
-                    "INSERT INTO inventory_history (medicine_id, medicine_name, type, quantity, price, total_amount, operator, notes, batch_id) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-                    params![id, &name, "入库", quantity, price, quantity * price, "批量导入", &batch_no, inv_id],
+                    "INSERT INTO inventory_history (medicine_id, medicine_name, type, quantity, price_cents, total_amount_cents, operator, notes, batch_id) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+                    params![id, &name, "入库", quantity, price_cents, cents_mul(quantity, price_cents), "批量导入", &batch_no, inv_id],
                 ).map_err(|e| format!("写入导入历史失败: {e}"))?;
                 Ok(())
             })
@@ -146,14 +194,14 @@ pub fn batch_import_medicines(
             .and_then(|_| {
                 let new_id = tx.last_insert_rowid();
                 tx.execute(
-                    "INSERT INTO inventory (medicine_id, batch_no, production_date, expiry_date, quantity, unit, price, min_stock) VALUES (?1,'初始库存',NULL,NULL,?2,?3,?4,?5)",
-                    params![new_id, quantity, &unit, price, min_stock],
+                    "INSERT INTO inventory (medicine_id, batch_no, production_date, expiry_date, quantity, unit, price_cents, min_stock) VALUES (?1,'初始库存',NULL,NULL,?2,?3,?4,?5)",
+                    params![new_id, quantity, &unit, price_cents, min_stock],
                 ).map_err(|e| format!("创建库存失败: {e}"))?;
                 let inv_id = tx.last_insert_rowid();
                 // 写入库历史，保持审计轨迹完整
                 tx.execute(
-                    "INSERT INTO inventory_history (medicine_id, medicine_name, type, quantity, price, total_amount, operator, notes, batch_id) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-                    params![new_id, &name, "入库", quantity, price, quantity * price, "批量导入", "初始库存", inv_id],
+                    "INSERT INTO inventory_history (medicine_id, medicine_name, type, quantity, price_cents, total_amount_cents, operator, notes, batch_id) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+                    params![new_id, &name, "入库", quantity, price_cents, cents_mul(quantity, price_cents), "批量导入", "初始库存", inv_id],
                 ).map_err(|e| format!("写入导入历史失败: {e}"))?;
                 // 更新 HashMap，使同批次内重复名称走 UPDATE 而非重复 INSERT
                 existing_map.insert(name.clone(), new_id);

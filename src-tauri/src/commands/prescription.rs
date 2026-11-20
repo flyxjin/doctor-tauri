@@ -17,7 +17,7 @@ pub fn list_prescriptions(
     let limit = limit.unwrap_or(100).clamp(1, 1000);
 
     let mut sql = String::from(
-        "SELECT id, patient_name, patient_age, patient_gender, diagnosis, total_amount, created_by, created_at, patient_id, dosage_count, usage_method, follow_up_days FROM prescriptions WHERE 1=1",
+        "SELECT id, patient_name, patient_age, patient_gender, diagnosis, total_amount_cents, created_by, created_at, patient_id, dosage_count, usage_method, follow_up_days FROM prescriptions WHERE 1=1",
     );
     let mut pv: Vec<SqlValue> = Vec::new();
     if let Some(kw) = &keyword {
@@ -71,7 +71,7 @@ pub fn list_prescriptions(
     // 一次性查询所有处方明细（IN 批量查询，消除 N+1）
     let placeholders = ids.iter().map(|_| "?").collect::<Vec<_>>().join(", ");
     let items_sql = format!(
-        "SELECT id, prescription_id, medicine_id, medicine_name, quantity, unit, price, amount, batch_id FROM prescription_items WHERE prescription_id IN ({placeholders}) ORDER BY id ASC"
+        "SELECT id, prescription_id, medicine_id, medicine_name, quantity, unit, price_cents, amount_cents, batch_id FROM prescription_items WHERE prescription_id IN ({placeholders}) ORDER BY id ASC"
     );
     let id_params: Vec<SqlValue> = ids.iter().map(|id| SqlValue::Integer(*id)).collect();
     let all_items: Vec<PrescriptionItem> = {
@@ -165,7 +165,7 @@ pub(crate) fn create_prescription_impl(
         if item.quantity <= 0.0 {
             return Err(format!("药材 '{}' 数量必须大于 0", item.medicine_name));
         }
-        if item.price < 0.0 {
+        if item.price_cents < 0 {
             return Err(format!("药材 '{}' 单价不能为负", item.medicine_name));
         }
     }
@@ -192,14 +192,14 @@ pub(crate) fn create_prescription_impl(
     let follow_up_days = p.follow_up_days.map(|d| d.clamp(1, 365));
 
     // 服务端强制重新计算总金额，防止前端传入不一致数据
-    // 注意：使用 round_amount 避免浮点精度累积
-    let total: f64 = input
+    // 全程整数分：单味金额 = cents_mul(数量, 单价分)，再按帖数累加
+    let total_cents: Cents = input
         .items
         .iter()
-        .map(|i| round_amount(i.quantity * i.price))
-        .sum::<f64>();
+        .map(|i| cents_mul(i.quantity, i.price_cents))
+        .sum();
     // 总金额 = 单帖合计 × 帖数（明细 quantity 为单帖用量）
-    let total = round_amount(total * dosage_count as f64);
+    let total_cents = total_cents * dosage_count as Cents;
     // 开方日期：一律写入**本地墙上时间**（业务日期口径）。
     // 前端 DatePicker 传入本地时间串；未提供时由后端取当前本地时间补全，
     // 不再依赖列默认值 CURRENT_TIMESTAMP —— 那是 UTC，会与业务日期口径混存
@@ -210,14 +210,14 @@ pub(crate) fn create_prescription_impl(
     };
 
     tx.execute(
-        "INSERT INTO prescriptions (patient_id, patient_name, patient_age, patient_gender, diagnosis, total_amount, created_by, created_at, dosage_count, usage_method, follow_up_days) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+        "INSERT INTO prescriptions (patient_id, patient_name, patient_age, patient_gender, diagnosis, total_amount_cents, created_by, created_at, dosage_count, usage_method, follow_up_days) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
         params![
             p.patient_id,
             &p.patient_name,
             p.patient_age,
             &p.patient_gender,
             &p.diagnosis,
-            total,
+            total_cents,
             &p.created_by,
             &created_at,
             dosage_count,
@@ -237,20 +237,19 @@ pub(crate) fn create_prescription_impl(
         // 取第一个扣减批次作为处方明细的 batch_id（主要批次，用于列表展示参考）
         let primary_batch_id = batches.first().map(|b| b.batch_id);
 
-        // 服务端重算 amount = quantity * price，防止前端传入不一致数据
-        // 使用 round_amount 避免浮点精度问题
-        let server_amount = round_amount(item.quantity * item.price);
+        // 服务端重算 amount = quantity * price_cents，防止前端传入不一致数据
+        let server_amount_cents = cents_mul(item.quantity, item.price_cents);
 
         tx.execute(
-            "INSERT INTO prescription_items (prescription_id, medicine_id, medicine_name, quantity, unit, price, amount, batch_id) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+            "INSERT INTO prescription_items (prescription_id, medicine_id, medicine_name, quantity, unit, price_cents, amount_cents, batch_id) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
             params![
                 prescription_id,
                 item.medicine_id,
                 &item.medicine_name,
                 item.quantity,
                 &item.unit,
-                item.price,
-                server_amount,
+                item.price_cents,
+                server_amount_cents,
                 primary_batch_id,
             ],
         )
@@ -266,15 +265,14 @@ pub(crate) fn create_prescription_impl(
             .map_err(|e| format!("扣减库存失败: {e}"))?;
 
             tx.execute(
-                "INSERT INTO inventory_history (medicine_id, medicine_name, type, quantity, price, total_amount, operator, notes, batch_id) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+                "INSERT INTO inventory_history (medicine_id, medicine_name, type, quantity, price_cents, total_amount_cents, operator, notes, batch_id) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
                 params![
                     item.medicine_id,
                     &item.medicine_name,
                     "出库",
                     b.deduct,
-                    b.price,
-                    // 与处方明细口径一致：金额入库前四舍五入到分，避免浮点尾差（P2 修复）
-                    round_amount(b.deduct * b.price),
+                    b.price_cents,
+                    cents_mul(b.deduct, b.price_cents),
                     &p.created_by,
                     "处方出库",
                     b.batch_id,
@@ -284,8 +282,8 @@ pub(crate) fn create_prescription_impl(
 
             // 记录批次扣减明细，删除处方时按此精确回扣
             tx.execute(
-                "INSERT INTO prescription_item_batches (prescription_item_id, batch_id, quantity, price) VALUES (?1,?2,?3,?4)",
-                params![item_id, b.batch_id, b.deduct, b.price],
+                "INSERT INTO prescription_item_batches (prescription_item_id, batch_id, quantity, price_cents) VALUES (?1,?2,?3,?4)",
+                params![item_id, b.batch_id, b.deduct, b.price_cents],
             )
             .map_err(|e| format!("写入批次扣减明细失败: {e}"))?;
         }
@@ -337,15 +335,15 @@ pub(crate) fn fetch_prescription_items(
     Ok(out)
 }
 
-/// 查询某处方明细的批次扣减明细：(batch_id, quantity, price)
+/// 查询某处方明细的批次扣减明细：(batch_id, quantity, price_cents)
 pub(crate) fn fetch_batch_deductions(
     tx: &Connection,
     prescription_id: i64,
     medicine_id: i64,
-) -> Result<Vec<(i64, f64, f64)>, String> {
+) -> Result<Vec<(i64, f64, Cents)>, String> {
     let mut stmt = tx
         .prepare(
-            "SELECT pib.batch_id, pib.quantity, pib.price
+            "SELECT pib.batch_id, pib.quantity, pib.price_cents
              FROM prescription_item_batches pib
              JOIN prescription_items pi ON pib.prescription_item_id = pi.id
              WHERE pi.prescription_id = ?1 AND pi.medicine_id = ?2",
@@ -404,19 +402,19 @@ pub(crate) fn restore_stock_to_batch(
     Ok(())
 }
 
-/// 写入一条退库历史（total_amount = qty * price）
+/// 写入一条退库历史（total_amount_cents = cents_mul(qty, price_cents)）
 pub(crate) fn insert_refund_history(
     tx: &Connection,
     medicine_id: i64,
     medicine_name: &str,
     qty: f64,
-    price: f64,
+    price_cents: Cents,
     notes: &str,
     batch_id: Option<i64>,
 ) -> Result<(), String> {
     tx.execute(
-        "INSERT INTO inventory_history (medicine_id, medicine_name, type, quantity, price, total_amount, operator, notes, batch_id) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-        params![medicine_id, medicine_name, "退库", qty, price, qty * price, "", notes, batch_id],
+        "INSERT INTO inventory_history (medicine_id, medicine_name, type, quantity, price_cents, total_amount_cents, operator, notes, batch_id) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+        params![medicine_id, medicine_name, "退库", qty, price_cents, cents_mul(qty, price_cents), "", notes, batch_id],
     )
     .map_err(|e| e.to_string())?;
     Ok(())
@@ -424,7 +422,7 @@ pub(crate) fn insert_refund_history(
 
 /// 老数据回扣（009 迁移前无批次扣减明细）：整量回扣到"初始库存"或第一个批次
 ///
-/// 退库历史 price/total_amount 记为 0（无原始价格信息），batch_id 记实际回扣目标。
+/// 退库历史 price_cents/total_amount_cents 记为 0（无原始价格信息），batch_id 记实际回扣目标。
 /// 若该药材所有批次均已删除（find_fallback_batch_id 返回 None），自动创建一个
 /// "退库恢复"批次接收回扣库存，避免库存数据静默丢失。
 pub(crate) fn restore_old_data_stock(
@@ -442,8 +440,8 @@ pub(crate) fn restore_old_data_stock(
     };
     // 老数据无原始价格，记 0 以保持金额可追溯
     tx.execute(
-        "INSERT INTO inventory_history (medicine_id, medicine_name, type, quantity, price, total_amount, operator, notes, batch_id) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-        params![medicine_id, medicine_name, "退库", total_qty, 0.0, 0.0, "", "删除处方回扣(老数据)", actual_batch_id],
+        "INSERT INTO inventory_history (medicine_id, medicine_name, type, quantity, price_cents, total_amount_cents, operator, notes, batch_id) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+        params![medicine_id, medicine_name, "退库", total_qty, 0_i64, 0_i64, "", "删除处方回扣(老数据)", actual_batch_id],
     )
     .map_err(|e| e.to_string())?;
     Ok(())
@@ -456,7 +454,7 @@ pub(crate) fn create_recovery_batch(
     qty: f64,
 ) -> Result<i64, String> {
     tx.execute(
-        "INSERT INTO inventory (medicine_id, batch_no, production_date, expiry_date, quantity, unit, price, min_stock) VALUES (?1, '退库恢复', NULL, NULL, ?2, 'g', 0, 0)",
+        "INSERT INTO inventory (medicine_id, batch_no, production_date, expiry_date, quantity, unit, price_cents, min_stock) VALUES (?1, '退库恢复', NULL, NULL, ?2, 'g', 0, 0)",
         params![medicine_id, qty],
     )
     .map_err(|e| format!("创建退库恢复批次失败: {e}"))?;
@@ -472,10 +470,10 @@ pub(crate) fn restore_new_data_stock(
     tx: &Connection,
     medicine_id: i64,
     medicine_name: &str,
-    pib_rows: &[(i64, f64, f64)],
+    pib_rows: &[(i64, f64, Cents)],
 ) -> Result<(), String> {
     let mut recovery_batch: Option<i64> = None;
-    for (batch_id, qty, price) in pib_rows {
+    for (batch_id, qty, price_cents) in pib_rows {
         let target = if batch_exists(tx, *batch_id)? {
             Some(*batch_id)
         } else if let Some(bid) = find_fallback_batch_id(tx, medicine_id)? {
@@ -495,7 +493,7 @@ pub(crate) fn restore_new_data_stock(
             medicine_id,
             medicine_name,
             *qty,
-            *price,
+            *price_cents,
             "删除处方回扣",
             Some(*batch_id),
         )?;
@@ -553,9 +551,9 @@ pub(crate) fn delete_prescription_impl(conn: &Connection, id: i64) -> Result<(),
     restore_prescription_stock(&tx, id)?;
 
     // 收款记录处理：删除处方同时作废收款（若有），提示线下退款
-    let paid_amount: Option<f64> = tx
+    let paid_amount_cents: Option<Cents> = tx
         .query_row(
-            "SELECT amount FROM payments WHERE prescription_id=?1",
+            "SELECT amount_cents FROM payments WHERE prescription_id=?1",
             params![id],
             |row| row.get(0),
         )
@@ -577,8 +575,8 @@ pub(crate) fn delete_prescription_impl(conn: &Connection, id: i64) -> Result<(),
     .map_err(|e| e.to_string())?;
     tx.execute("DELETE FROM prescriptions WHERE id=?1", params![id])
         .map_err(|e| format!("删除处方失败: {e}"))?;
-    let paid_note = match paid_amount {
-        Some(a) => format!("，已同时作废收款 ¥{a:.2}（如已收现金请线下退款）"),
+    let paid_note = match paid_amount_cents {
+        Some(a) => format!("，已同时作废收款 ¥{}（如已收现金请线下退款）", format_cents(a)),
         None => String::new(),
     };
     log_operation(
@@ -627,7 +625,7 @@ pub fn generate_prescription_html(
 
     let p: Prescription = conn
         .query_row(
-            "SELECT id, patient_name, patient_age, patient_gender, diagnosis, total_amount, created_by, created_at, patient_id, dosage_count, usage_method, follow_up_days
+            "SELECT id, patient_name, patient_age, patient_gender, diagnosis, total_amount_cents, created_by, created_at, patient_id, dosage_count, usage_method, follow_up_days
              FROM prescriptions WHERE id=?1",
             params![prescription_id],
             map_prescription_row,
@@ -639,7 +637,7 @@ pub fn generate_prescription_html(
     let items: Vec<PrescriptionItem> = {
         let mut stmt = conn
             .prepare(
-                "SELECT id, prescription_id, medicine_id, medicine_name, quantity, unit, price, amount, batch_id
+                "SELECT id, prescription_id, medicine_id, medicine_name, quantity, unit, price_cents, amount_cents, batch_id
                  FROM prescription_items WHERE prescription_id=?1 ORDER BY id ASC",
             )
             .map_err(|e| format!("准备明细查询失败: {e}"))?;
@@ -693,8 +691,8 @@ pub fn generate_prescription_html(
 
     let mut rows_html = String::new();
     for (i, item) in items.iter().enumerate() {
-        let price = format!("¥{:.2}", item.price);
-        let amount = format!("¥{:.2}", item.amount);
+        let price = format!("¥{}", format_cents(item.price_cents));
+        let amount = format!("¥{}", format_cents(item.amount_cents));
         rows_html.push_str(&format!(
             "<tr><td style='text-align:center'>{}</td>\
              <td>{}</td>\
@@ -764,7 +762,7 @@ pub fn generate_prescription_html(
       {rows_html}
     </tbody>
   </table>
-  <div class="total">合计（{dosage_count} 剂）：<span>¥{total:.2}</span></div>
+  <div class="total">合计（{dosage_count} 剂）：<span>¥{total}</span></div>
   <div class="footer">
     <div>审核：__________</div>
     <div>调配：__________</div>
@@ -785,7 +783,7 @@ pub fn generate_prescription_html(
         dosage_count = p.dosage_count,
         usage_display = usage_display,
         rows_html = rows_html,
-        total = p.total_amount,
+        total = format_cents(p.total_amount_cents),
     );
 
     Ok(html)
