@@ -7,8 +7,8 @@
 //
 // 模块布局（按业务域，文件内条目统一 pub(crate) 经此处 re-export 给 lib.rs 与兄弟模块）：
 // ------------------------------------------------------------
-// [共享]   log_operation / round_amount / validate_ymd / html_escape /
-//          compute_file_sha256 / normalize_local_datetime / map_*_row 行映射
+// [共享]   log_operation / round_amount / yuan_to_cents / cents_mul / validate_ymd /
+//          html_escape / compute_file_sha256 / normalize_local_datetime / map_*_row 行映射
 // [药材]   medicine.rs          药材 CRUD 与引用校验
 // [库存]   inventory.rs         批次出入库 / FEFO（select_batches_fefo）/ 盘点 / 调价 / 效期
 // [处方]   prescription.rs      创建-扣减 / 删除-回扣 / 处方笺 HTML / 配伍检查
@@ -54,6 +54,73 @@ pub(crate) fn log_operation(
 /// 财务计算关键点：每次乘法后立即四舍五入，避免误差累积
 pub(crate) fn round_amount(amount: f64) -> f64 {
     (amount * 100.0).round() / 100.0
+}
+
+// ==================== 金额整数分工具（P0：仅提供工具，行为不变） ====================
+
+/// 金额的整数分表示（1 元 = 100 分）
+///
+/// P1 起数据库列与 IPC 统一使用该单位；本阶段不改动任何现有 f64 字段与命令。
+#[allow(dead_code)] // P1（金额整数分迁移）启用
+pub(crate) type Cents = i64;
+
+/// 元 → 分：四舍五入到整分（半值远离零，与 `f64::round` 一致）
+///
+/// 仅用于边界转换（迁移脚本、CSV 导入）。业务计算应全程使用整数分，
+/// 不要在元上做加减乘除。
+#[allow(dead_code)] // P1 启用
+pub(crate) fn yuan_to_cents(yuan: f64) -> Cents {
+    (yuan * 100.0).round() as Cents
+}
+
+/// 数量 × 单价（分）= 金额（分），四舍五入到整分
+///
+/// 数量保留 f64（克数可含小数），单价与结果均为整数分；
+/// 取整只发生在这唯一一次乘法上，避免分步舍入累积误差。
+#[allow(dead_code)] // P1 启用
+pub(crate) fn cents_mul(quantity: f64, price_cents: Cents) -> Cents {
+    (quantity * price_cents as f64).round() as Cents
+}
+
+#[cfg(test)]
+mod money_tests {
+    use super::{cents_mul, yuan_to_cents};
+
+    #[test]
+    fn test_yuan_to_cents_basic() {
+        assert_eq!(yuan_to_cents(0.0), 0);
+        assert_eq!(yuan_to_cents(0.07), 7);
+        assert_eq!(yuan_to_cents(12.34), 1234);
+        assert_eq!(yuan_to_cents(19.99), 1999);
+        assert_eq!(yuan_to_cents(1234.56), 123_456);
+    }
+
+    #[test]
+    fn test_yuan_to_cents_rounds_to_nearest_cent() {
+        // 0.1 + 0.2 的二进制误差不应漏到分位
+        assert_eq!(yuan_to_cents(0.1 + 0.2), 30);
+        // 半值远离零
+        assert_eq!(yuan_to_cents(0.005), 1);
+        assert_eq!(yuan_to_cents(-0.005), -1);
+        assert_eq!(yuan_to_cents(2.5), 250);
+    }
+
+    #[test]
+    fn test_cents_mul_rounds_half_away_from_zero() {
+        assert_eq!(cents_mul(10.0, 1234), 12_340);
+        assert_eq!(cents_mul(0.5, 5), 3); // 2.5 分 → 3 分
+        assert_eq!(cents_mul(0.0, 999), 0);
+        assert_eq!(cents_mul(-0.5, 5), -3);
+    }
+
+    #[test]
+    fn test_cents_mul_keeps_fractional_quantity_precision() {
+        // 3.333 克 × 0.01 元/克 = 3.333 分 → 3 分（只舍入一次）
+        assert_eq!(cents_mul(3.333, 1), 3);
+        // 单价本身即分，数量为 1 时金额应与单价完全相等（无精度损失）
+        assert_eq!(cents_mul(1.0, 1999), 1999);
+        assert_eq!(cents_mul(1.0, 123_456_789), 123_456_789);
+    }
 }
 
 /// 归一化业务日期（开方日期）为 `YYYY-MM-DD HH:MM:SS` 的本地时间串
