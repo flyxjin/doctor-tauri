@@ -48,6 +48,7 @@ import { formatError } from '@/utils/formatError';
 import { formatCents } from '@/utils/money';
 import { invalidateStockData } from '@/utils/cacheInvalidation';
 import { queryKeys } from '@/utils/queryKeys';
+import MoneyInput from '@/components/MoneyInput';
 import {
   EXPIRY_WARN_DAYS,
   aggregateInventory,
@@ -77,6 +78,32 @@ interface AdjustForm {
 }
 
 type FilterMode = 'all' | 'low' | 'zero' | 'expiring';
+
+/** 批次单价行内编辑单元格：本地草稿受控 + 失焦提交（经 MoneyInput 收口元↔分换算） */
+function BatchPriceCell({
+  priceCents,
+  onCommit,
+}: {
+  priceCents: number;
+  onCommit: (cents: number) => void;
+}) {
+  const [draft, setDraft] = useState<number | null>(priceCents);
+  const commit = () => {
+    if (draft != null && Number.isFinite(draft) && draft !== priceCents) onCommit(draft);
+  };
+  return (
+    <MoneyInput
+      cents={draft}
+      onChangeCents={setDraft}
+      minYuan={0}
+      step={0.1}
+      size="small"
+      addonAfter={null}
+      width={96}
+      onBlur={commit}
+    />
+  );
+}
 
 export default function InventoryPage() {
   const queryClient = useQueryClient();
@@ -441,21 +468,13 @@ export default function InventoryPage() {
           width: 110,
           align: 'right' as const,
           render: (p: number, record: Inventory) => (
-            <InputNumber
+            // key 含原价：外部改价后整格重置草稿（原 defaultValue 语义）
+            <BatchPriceCell
               key={`${record.id}:${record.price_cents}`}
-              size="small"
-              min={0}
-              step={0.1}
-              precision={2}
-              defaultValue={p / 100}
-              style={{ width: 96 }}
-              onBlur={(e) => {
-                const raw = (e.target as HTMLInputElement).value.trim();
-                if (!raw) return;
-                const cents = Math.round(Number(raw) * 100);
-                if (!Number.isFinite(cents) || cents === p) return;
-                priceMutation.mutate({ inventoryId: record.id!, priceCents: cents });
-              }}
+              priceCents={p}
+              onCommit={(cents) =>
+                priceMutation.mutate({ inventoryId: record.id!, priceCents: cents })
+              }
             />
           ),
         }]

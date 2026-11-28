@@ -289,21 +289,13 @@ pub(crate) fn list_inventory_history_impl(
             pv.push(SqlValue::Text(ht.clone()));
         }
     }
-    // 半开区间过滤：该表 created_at 是 UTC 审计时间戳（列默认 CURRENT_TIMESTAMP），
-    // 用户传入的是本地日期，需用 'utc' 转成 UTC 边界再比较
-    // （注意：prescriptions.created_at 是本地业务日期，不能套用此逻辑）
-    if let Some(sd) = &start_date {
-        if !sd.is_empty() {
-            sql.push_str(" AND created_at >= datetime(?, 'utc')");
-            pv.push(SqlValue::Text(sd.clone()));
-        }
-    }
-    if let Some(ed) = &end_date {
-        if !ed.is_empty() {
-            sql.push_str(" AND created_at < datetime(?, '+1 day', 'utc')");
-            pv.push(SqlValue::Text(ed.clone()));
-        }
-    }
+    // UTC 审计时间戳按本地日半开区间过滤（片段与口径集中在 push_audit_day_range，勿手写）
+    push_audit_day_range(
+        &mut sql,
+        &mut pv,
+        start_date.as_deref(),
+        end_date.as_deref(),
+    );
     sql.push_str(" ORDER BY id DESC LIMIT ?");
     pv.push(SqlValue::Integer(limit));
 

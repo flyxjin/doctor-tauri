@@ -147,6 +147,31 @@ pub(crate) fn normalize_local_datetime(raw: &str) -> Result<String, String> {
     ))
 }
 
+/// 追加 UTC 审计时间戳的"本地日"半开区间过滤（[start, end+1d)）到动态 WHERE。
+///
+/// 仅用于 created_at 存 **UTC** 的表（inventory_history / operation_logs 等）：
+/// 用户传入的是本地日期，SQL 侧用 `datetime(?, 'utc')` 换算成 UTC 边界再比较；
+/// start/end 为 None 或空串时跳过对应边界。
+///
+/// **禁用于 prescriptions.created_at**——那是本地业务日期，直接与本地日期字符串
+/// 比较即可；混用两种口径会二次偏移时区差（v1.13.0 错账事故根因，
+/// 见 docs/ARCHITECTURE.md「时间口径」）。日期筛选片段统一经本函数，勿手写。
+pub(crate) fn push_audit_day_range(
+    sql: &mut String,
+    pv: &mut Vec<SqlValue>,
+    start_date: Option<&str>,
+    end_date: Option<&str>,
+) {
+    if let Some(sd) = start_date.filter(|s| !s.is_empty()) {
+        sql.push_str(" AND created_at >= datetime(?, 'utc')");
+        pv.push(SqlValue::Text(sd.to_string()));
+    }
+    if let Some(ed) = end_date.filter(|s| !s.is_empty()) {
+        sql.push_str(" AND created_at < datetime(?, '+1 day', 'utc')");
+        pv.push(SqlValue::Text(ed.to_string()));
+    }
+}
+
 // ==================== 药材管理 ====================
 
 /// 校验日期字符串为严格的 YYYY-MM-DD

@@ -12,7 +12,6 @@ import {
   InputNumber,
   Modal,
   Popconfirm,
-  Radio,
   Select,
   Space,
   Table,
@@ -20,7 +19,6 @@ import {
   Typography,
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
-import type { RadioChangeEvent } from 'antd';
 import { BookOutlined, DeleteOutlined, PrinterOutlined, SaveOutlined, WarningOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { pinyin } from 'pinyin-pro';
@@ -32,14 +30,15 @@ import {
   listMedicines,
   listPatients,
   listPrescriptions,
-  recordPayment,
   saveMyTemplate,
 } from '@/api/tauri';
 import EmptyState from '@/components/EmptyState';
 import QueryErrorAlert from '@/components/QueryErrorAlert';
 import TemplateSelector from '@/components/TemplateSelector';
+import PaymentModal, { type PaymentTarget } from '@/components/PaymentModal';
+import MoneyInput from '@/components/MoneyInput';
 import { printHtmlInIframe } from '@/utils/print';
-import { invalidatePaymentData, invalidatePrescriptionData } from '@/utils/cacheInvalidation';
+import { invalidatePrescriptionData } from '@/utils/cacheInvalidation';
 import { formatError } from '@/utils/formatError';
 import { aggregateInventory } from '@/utils/inventory';
 import { checkAllergy } from '@/utils/allergy';
@@ -50,7 +49,6 @@ import { queryKeys } from '@/utils/queryKeys';
 import type { Medicine, Patient, PrescriptionItem, PrescriptionWithItems } from '@/types';
 import type { PrescriptionTemplate } from '@/services/templateService';
 import { PRESCRIPTION_COPY_KEY } from '@/constants/prescription';
-import { PAYMENT_METHODS, paymentLabel } from '@/constants/payment';
 
 const { Title, Paragraph, Text } = Typography;
 
@@ -298,10 +296,15 @@ export default function PrescriptionPage() {
       // （原手写清单两次漏失效 patient-prescriptions，见 cacheInvalidation.ts 说明）
       invalidatePrescriptionData(queryClient);
       setLastCreatedId(id);
-      // 保存成功后直接进入收款流程（可跳过，历史页可补收）
-      setPaymentModal({ id, amountCents: vars.total_amount_cents });
-      setPayAmountCents(vars.total_amount_cents);
-      setPayOperator(form.getFieldValue('created_by') ?? '');
+      // 保存成功后直接进入收款流程（可跳过，历史页可补收）；
+      // 预填应收额与开方医生（原收款表单的 UX 保留）
+      setPaymentModal({
+        id,
+        patientName: vars.patient_name,
+        dueCents: vars.total_amount_cents,
+        prefillCents: vars.total_amount_cents,
+        prefillOperator: form.getFieldValue('created_by') ?? '',
+      });
       // 重置
       form.resetFields();
       setItems([]);
@@ -520,23 +523,9 @@ export default function PrescriptionPage() {
   // 另存为我的方剂：把当前处方保存为个人模板（同名覆盖）
   const [saveTplOpen, setSaveTplOpen] = useState(false);
   const [saveTplName, setSaveTplName] = useState('');
-  // 收款弹窗（保存成功后自动弹出；历史页可补收）
-  const [paymentModal, setPaymentModal] = useState<{ id: number; amountCents: number } | null>(null);
-  const [payAmountCents, setPayAmountCents] = useState<number | null>(null);
-  const [payMethod, setPayMethod] = useState('cash');
-  const [payOperator, setPayOperator] = useState('');
-  const [payNotes, setPayNotes] = useState('');
-  const payMutation = useMutation({
-    mutationFn: (vars: { id: number; amountCents: number }) =>
-      recordPayment(vars.id, vars.amountCents, payMethod, payOperator.trim() || undefined, payNotes.trim() || undefined),
-    onSuccess: (_id, vars) => {
-      message.success(`已收款 ¥${formatCents(vars.amountCents)}（${paymentLabel(payMethod)}）`);
-      // 收款影响处方/日结/看板/统计/患者消费统计，统一走集中失效（勿手写清单）
-      invalidatePaymentData(queryClient);
-      setPaymentModal(null);
-    },
-    onError: (e: unknown) => message.error(formatError(e)),
-  });
+  // 收款弹窗（保存成功后自动弹出；历史页可补收）。
+  // 表单/校验/mutation/失效全部内聚在 PaymentModal 组件，页面只传目标处方
+  const [paymentModal, setPaymentModal] = useState<PaymentTarget | null>(null);
   const saveTplMutation = useMutation({
     mutationFn: (vars: { name: string }) =>
       saveMyTemplate(
@@ -702,12 +691,12 @@ export default function PrescriptionPage() {
       key: 'price_cents',
       width: 110,
       render: (p: number, _r, index) => (
-        <InputNumber
-          min={0}
-          step={0.01}
-          precision={2}
-          value={p / 100}
-          onChange={(v) => updateItem(index, 'price_cents', Math.round(Number(v ?? 0) * 100))}
+        <MoneyInput
+          cents={p}
+          onChangeCents={(c) => updateItem(index, 'price_cents', c ?? 0)}
+          minYuan={0}
+          addonAfter={null}
+          width={110}
         />
       ),
     },
@@ -1091,77 +1080,12 @@ export default function PrescriptionPage() {
         </Text>
       </Modal>
 
-      {/* 收款弹窗（保存成功后自动弹出） */}
-      <Modal
-        title={`收款 · 处方 #${paymentModal?.id ?? ''}`}
-        open={paymentModal !== null}
-        onCancel={() => setPaymentModal(null)}
-        footer={[
-          <Button key="skip" onClick={() => setPaymentModal(null)}>
-            暂不收款（可到处方历史补收）
-          </Button>,
-          <Button
-            key="ok"
-            type="primary"
-            loading={payMutation.isPending}
-            onClick={() => {
-              const due = paymentModal?.amountCents ?? 0;
-              if (payAmountCents === null || !Number.isFinite(payAmountCents) || payAmountCents <= 0) {
-                message.error('收款金额必须大于 0');
-                return;
-              }
-              if (payAmountCents > due) {
-                message.error(`实收金额不能超过应收金额 ¥${formatCents(due)}`);
-                return;
-              }
-              payMutation.mutate({ id: paymentModal!.id, amountCents: payAmountCents });
-            }}
-          >
-            确认收款 ¥{formatCents(payAmountCents ?? 0)}
-          </Button>,
-        ]}
-        width={420}
-      >
-        <Form layout="vertical">
-          <Form.Item label="实收金额（元）" required style={{ marginBottom: 12 }}>
-            <InputNumber
-              min={0.01}
-              max={1_000_000}
-              step={0.01}
-              precision={2}
-              value={payAmountCents == null ? null : payAmountCents / 100}
-              onChange={(v) => setPayAmountCents(v == null ? null : Math.round(Number(v) * 100))}
-              style={{ width: '100%' }}
-              addonAfter="元"
-            />
-          </Form.Item>
-          <Form.Item label="收款方式" style={{ marginBottom: 12 }}>
-            <Radio.Group value={payMethod} onChange={(e: RadioChangeEvent) => setPayMethod(e.target.value)}>
-              {PAYMENT_METHODS.map((m) => (
-                <Radio.Button key={m.value} value={m.value}>
-                  {m.label}
-                </Radio.Button>
-              ))}
-            </Radio.Group>
-          </Form.Item>
-          <Space style={{ width: '100%' }} size={12} wrap>
-            <Input
-              placeholder="收款人（选填）"
-              value={payOperator}
-              maxLength={20}
-              style={{ width: 160 }}
-              onChange={(e) => setPayOperator(e.target.value)}
-            />
-            <Input
-              placeholder="备注（选填，如抹零）"
-              value={payNotes}
-              maxLength={50}
-              style={{ width: 200 }}
-              onChange={(e) => setPayNotes(e.target.value)}
-            />
-          </Space>
-        </Form>
-      </Modal>
+      {/* 收款弹窗（保存成功后自动弹出）：表单/校验/失效内聚在组件内 */}
+      <PaymentModal
+        target={paymentModal}
+        onClose={() => setPaymentModal(null)}
+        cancelText="暂不收款（可到处方历史补收）"
+      />
 
       <TemplateSelector
         open={templateOpen}

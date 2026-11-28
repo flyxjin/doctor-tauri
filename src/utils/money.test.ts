@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { formatCents, parseYuanToCents, type Cents } from './money';
+import { formatCents, parseYuanToCents, yuanToCents, type Cents } from './money';
 
 describe('formatCents', () => {
   it('整数分补足两位小数', () => {
@@ -38,10 +38,14 @@ describe('parseYuanToCents', () => {
     expect(parseYuanToCents(0)).toBe(0);
   });
 
-  it('负数解析为负分，且不产生 -0', () => {
-    expect(parseYuanToCents('-0.05')).toBe(-5);
-    expect(parseYuanToCents('-12.34')).toBe(-1234);
-    expect(Object.is(parseYuanToCents('-0.00'), 0)).toBe(true);
+  it('与后端同语义：拒负数、收前导加号（v1.23.0 对齐）', () => {
+    // 负数：金额不存在负值场景，与 Rust parse_yuan_to_cents 一致直接拒绝
+    expect(parseYuanToCents('-0.05')).toBeNull();
+    expect(parseYuanToCents('-12.34')).toBeNull();
+    expect(parseYuanToCents('-0.00')).toBeNull();
+    // 前导 + 合法
+    expect(parseYuanToCents('+12.34')).toBe(1234);
+    expect(parseYuanToCents('+12')).toBe(1200);
   });
 
   it('非法输入返回 null', () => {
@@ -55,6 +59,15 @@ describe('parseYuanToCents', () => {
     expect(parseYuanToCents('¥12.00')).toBeNull();
     expect(parseYuanToCents('.5')).toBeNull();
     expect(parseYuanToCents('12.')).toBeNull();
+  });
+
+  it('yuanToCents：数字边界换算，半值远离零', () => {
+    expect(yuanToCents(12.34)).toBe(1234);
+    expect(yuanToCents(0)).toBe(0);
+    expect(yuanToCents(0.07)).toBe(7);
+    expect(yuanToCents(2.5)).toBe(250);
+    // 0.1 + 0.2 的二进制误差不应漏到分位
+    expect(yuanToCents(0.1 + 0.2)).toBe(30);
   });
 
   it('与 formatCents 往返一致', () => {

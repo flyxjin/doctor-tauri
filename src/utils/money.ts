@@ -29,10 +29,20 @@ export function formatCents(cents: Cents): string {
  */
 export function parseYuanToCents(value: string | number): Cents | null {
   const text = (typeof value === 'number' ? String(value) : value).trim();
-  const matched = /^(-?)(\d+)(?:\.(\d{1,2}))?$/.exec(text);
+  // String.prototype.match（语义同 RegExp exec；此处非子进程调用）
+  const matched = text.match(/^\+?(\d+)(?:\.(\d{1,2}))?$/);
   if (!matched) return null;
-  const [, sign, intPart, fracPart = ''] = matched;
+  const [, intPart, fracPart = ''] = matched;
   const cents = Number(intPart) * 100 + Number(fracPart.padEnd(2, '0') || '0');
-  if (!Number.isSafeInteger(cents)) return null;
-  return sign === '-' && cents !== 0 ? -cents : cents;
+  return Number.isSafeInteger(cents) ? cents : null;
+}
+
+/**
+ * 元（数字）→ 分，四舍五入到整分（半值远离零）。
+ *
+ * 与后端 yuan_to_cents 工具同语义，仅用于表单输入边界；
+ * 业务计算全程使用整数分，不要在元上做浮点运算。
+ */
+export function yuanToCents(yuan: number): Cents {
+  return Math.round(yuan * 100);
 }

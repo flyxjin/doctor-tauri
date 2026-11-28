@@ -8,13 +8,10 @@ import {
   DatePicker,
   Descriptions,
   Drawer,
-  Form,
   Grid,
   Input,
-  InputNumber,
   Modal,
   Popconfirm,
-  Radio,
   Space,
   Statistic,
   Table,
@@ -31,7 +28,6 @@ import {
   getAppSettings,
   getDailySettlement,
   listPrescriptions,
-  recordPayment,
   voidPayment,
 } from '@/api/tauri';
 import { exportHtmlAsPdf, printHtmlInIframe } from '@/utils/print';
@@ -40,9 +36,10 @@ import { invalidatePaymentData, invalidatePrescriptionData } from '@/utils/cache
 import { useCopyToPrescription } from '@/hooks/useCopyToPrescription';
 import { useCsvExport } from '@/hooks/useCsvExport';
 import type { DailySettlement, PrescriptionItem, PrescriptionWithItems, SettlementItem } from '@/types';
-import { PAYMENT_METHODS, paymentLabel } from '@/constants/payment';
+import { paymentLabel } from '@/constants/payment';
 import EmptyState from '@/components/EmptyState';
 import QueryErrorAlert from '@/components/QueryErrorAlert';
+import PaymentModal from '@/components/PaymentModal';
 import { formatError } from '@/utils/formatError';
 import { formatCents } from '@/utils/money';
 import { queryKeys } from '@/utils/queryKeys';
@@ -86,22 +83,8 @@ export default function HistoryPage() {
   const [detail, setDetail] = useState<PrescriptionWithItems | null>(null);
   const [printingId, setPrintingId] = useState<number | null>(null);
 
-  // 收款：历史页补收 + 开方后弹窗复用同一表单状态
+  // 收款：历史页补收（表单/校验/mutation/失效内聚在 PaymentModal 组件）
   const [payTarget, setPayTarget] = useState<PrescriptionWithItems | null>(null);
-  const [payAmountCents, setPayAmountCents] = useState<number | null>(null);
-  const [payMethod, setPayMethod] = useState('cash');
-  const [payOperator, setPayOperator] = useState('');
-  const [payNotes, setPayNotes] = useState('');
-  const payMutation = useMutation({
-    mutationFn: (vars: { id: number; amountCents: number }) =>
-      recordPayment(vars.id, vars.amountCents, payMethod, payOperator.trim() || undefined, payNotes.trim() || undefined),
-    onSuccess: (_id, vars) => {
-      message.success(`已收款 ¥${formatCents(vars.amountCents)}（${paymentLabel(payMethod)}）`);
-      invalidatePaymentRelated();
-      setPayTarget(null);
-    },
-    onError: (e: unknown) => message.error(formatError(e)),
-  });
 
   // 作废收款（账务冲正）：保留记录标记作废，处方回到待收，可重新收款
   const [voidTarget, setVoidTarget] = useState<PrescriptionWithItems | null>(null);
@@ -375,13 +358,7 @@ export default function HistoryPage() {
                 type="text"
                 size="small"
                 icon={<WalletOutlined />}
-                onClick={() => {
-                  setPayTarget(record);
-                  setPayAmountCents(record.total_amount_cents);
-                  setPayMethod('cash');
-                  setPayOperator('');
-                  setPayNotes('');
-                }}
+                onClick={() => setPayTarget(record)}
               />
             </Tooltip>
           )}
@@ -700,84 +677,22 @@ export default function HistoryPage() {
         )}
       </Drawer>
 
-      {/* 收款弹窗（历史页补收） */}
-      <Modal
-        title={`收款 · 处方 #${payTarget?.id ?? ''}`}
-        open={payTarget !== null}
-        onCancel={() => setPayTarget(null)}
-        footer={[
-          <Button key="cancel" onClick={() => setPayTarget(null)}>
-            取消
-          </Button>,
-          <Button
-            key="ok"
-            type="primary"
-            loading={payMutation.isPending}
-            onClick={() => {
-              const due = payTarget?.total_amount_cents ?? 0;
-              // 0 元收款会让后端「待收」判定误以为已结清，且超过应收属录入错误，前端先拦
-              if (payAmountCents === null || !Number.isFinite(payAmountCents) || payAmountCents <= 0) {
-                message.error('收款金额必须大于 0');
-                return;
+      {/* 收款弹窗（历史页补收）：表单/校验/失效内聚在组件内 */}
+      <PaymentModal
+        target={
+          payTarget
+            ? {
+                id: payTarget.id!,
+                patientName: payTarget.patient_name,
+                dueCents: payTarget.total_amount_cents,
+                // 补收/冲正重收预填应收额（原表单 UX 保留）
+                prefillCents: payTarget.total_amount_cents,
               }
-              if (payAmountCents > due) {
-                message.error(`实收金额不能超过应收金额 ¥${formatCents(due)}`);
-                return;
-              }
-              payMutation.mutate({ id: payTarget!.id!, amountCents: payAmountCents });
-            }}
-          >
-            确认收款 ¥{formatCents(payAmountCents ?? 0)}
-          </Button>,
-        ]}
-        width={420}
-      >
-        <Descriptions column={1} size="small" style={{ marginBottom: 12 }}>
-          <Descriptions.Item label="患者">{payTarget?.patient_name || '—'}</Descriptions.Item>
-          <Descriptions.Item label="应收金额">
-            ¥{formatCents(payTarget?.total_amount_cents ?? 0)}
-          </Descriptions.Item>
-        </Descriptions>
-        <Form layout="vertical">
-          <Form.Item label="实收金额（元）" required style={{ marginBottom: 12 }}>
-            <InputNumber
-              min={0.01}
-              max={1_000_000}
-              step={0.01}
-              precision={2}
-              value={payAmountCents == null ? null : payAmountCents / 100}
-              onChange={(v) => setPayAmountCents(v == null ? null : Math.round(Number(v) * 100))}
-              style={{ width: '100%' }}
-              addonAfter="元"
-            />
-          </Form.Item>
-          <Form.Item label="收款方式" style={{ marginBottom: 12 }}>
-            <Radio.Group value={payMethod} onChange={(e) => setPayMethod(e.target.value)}>
-              {PAYMENT_METHODS.map((m) => (
-                <Radio.Button key={m.value} value={m.value}>
-                  {m.label}
-                </Radio.Button>
-              ))}
-            </Radio.Group>
-          </Form.Item>
-          <Space style={{ width: '100%' }} size={12} wrap>
-            <Input
-              placeholder="收款人（选填）"
-              value={payOperator}
-              maxLength={20}
-              style={{ width: 160 }}
-              onChange={(e) => setPayOperator(e.target.value)}
-            />
-            <Input
-              placeholder="备注（选填，如抹零）"
-              value={payNotes}
-              maxLength={50}
-              style={{ width: 200 }}
-              onChange={(e) => setPayNotes(e.target.value)}
-            />
-          </Space>
-        </Form>
-      </Modal>
+            : null
+        }
+        onClose={() => setPayTarget(null)}
+        showSummary
+      />
 
       {/* 作废收款弹窗（账务冲正，原因必填留痕） */}
       <Modal

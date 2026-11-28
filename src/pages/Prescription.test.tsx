@@ -20,6 +20,7 @@ vi.mock('@/api/tauri', () => ({
   listPrescriptions: vi.fn(async () => []),
   saveMyTemplate: vi.fn(async () => 1),
   listMyTemplates: vi.fn(async () => []),
+  recordPayment: vi.fn(),
 }));
 
 const patients: Patient[] = [
