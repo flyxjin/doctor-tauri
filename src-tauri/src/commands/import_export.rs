@@ -180,11 +180,22 @@ pub(crate) fn batch_import_medicines_impl(
                     params![id, &batch_no, quantity, &unit, price_cents, min_stock],
                 ).map_err(|e| format!("创建库存批次失败: {e}"))?;
                 let inv_id = tx.last_insert_rowid();
-                // 写入库历史，保持审计轨迹完整
-                tx.execute(
-                    "INSERT INTO inventory_history (medicine_id, medicine_name, type, quantity, price_cents, total_amount_cents, operator, notes, batch_id) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-                    params![id, &name, "入库", quantity, price_cents, cents_mul(quantity, price_cents), "批量导入", &batch_no, inv_id],
-                ).map_err(|e| format!("写入导入历史失败: {e}"))?;
+                // 写入库历史，保持审计轨迹完整（走库存账本唯一入口）
+                record_stock_change(
+                    &tx,
+                    &StockChangeRecord {
+                        medicine_id: id,
+                        medicine_name: &name,
+                        history_type: "入库",
+                        quantity,
+                        price_cents,
+                        total_amount_cents: cents_mul(quantity, price_cents),
+                        operator: "批量导入",
+                        notes: &batch_no,
+                        batch_id: Some(inv_id),
+                    },
+                )
+                .map_err(|e| format!("写入导入历史失败: {e}"))?;
                 Ok(())
             })
         } else {
@@ -205,11 +216,22 @@ pub(crate) fn batch_import_medicines_impl(
                     params![new_id, quantity, &unit, price_cents, min_stock],
                 ).map_err(|e| format!("创建库存失败: {e}"))?;
                 let inv_id = tx.last_insert_rowid();
-                // 写入库历史，保持审计轨迹完整
-                tx.execute(
-                    "INSERT INTO inventory_history (medicine_id, medicine_name, type, quantity, price_cents, total_amount_cents, operator, notes, batch_id) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-                    params![new_id, &name, "入库", quantity, price_cents, cents_mul(quantity, price_cents), "批量导入", "初始库存", inv_id],
-                ).map_err(|e| format!("写入导入历史失败: {e}"))?;
+                // 写入库历史，保持审计轨迹完整（走库存账本唯一入口）
+                record_stock_change(
+                    &tx,
+                    &StockChangeRecord {
+                        medicine_id: new_id,
+                        medicine_name: &name,
+                        history_type: "入库",
+                        quantity,
+                        price_cents,
+                        total_amount_cents: cents_mul(quantity, price_cents),
+                        operator: "批量导入",
+                        notes: "初始库存",
+                        batch_id: Some(inv_id),
+                    },
+                )
+                .map_err(|e| format!("写入导入历史失败: {e}"))?;
                 // 更新 HashMap，使同批次内重复名称走 UPDATE 而非重复 INSERT
                 existing_map.insert(name.clone(), new_id);
                 Ok(())

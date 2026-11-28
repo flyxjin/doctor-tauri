@@ -10,10 +10,11 @@
 // [共享]   log_operation / yuan_to_cents / cents_mul / format_cents / validate_ymd /
 //          html_escape / compute_file_sha256 / normalize_local_datetime / map_*_row 行映射
 // [药材]   medicine.rs          药材 CRUD 与引用校验
-// [库存]   inventory.rs         批次出入库 / FEFO（select_batches_fefo）/ 盘点 / 调价 / 效期
+// [库存]   inventory.rs         批次出入库 / 盘点 / 调价 / 效期（FEFO 与流水在 stock_ledger）
 // [处方]   prescription.rs      创建-扣减 / 删除-回扣 / 处方笺 HTML / 配伍检查
 // [患者]   patient.rs           档案 CRUD / 历史处方 / 消费统计
 // [设置]   settings.rs          app_settings KV / 我的方剂 / 全新安装检测
+// [账本]   stock_ledger.rs      库存流水唯一写入（record_stock_change）+ FEFO 扣减唯一应用（deduct_stock_fefo）
 // [收款]   payment.rs           收款 / 作废冲正 / 日结
 // [统计]   stats.rs             看板（含今日应复诊）/ 销售统计 / 医师统计
 // [导入]   import_export.rs     批量导入 / CSV 导出 / 模板下载 / 下载保存
@@ -282,6 +283,7 @@ pub(crate) mod payment;
 pub(crate) mod prescription;
 pub(crate) mod settings;
 pub(crate) mod stats;
+pub(crate) mod stock_ledger;
 
 // 统一经 mod.rs re-export：兄弟模块的 `use super::*` 借此获得全部跨域符号，
 // 外部（security.rs/updater.rs 等）的 crate::commands::xxx 路径也保持稳定。
@@ -307,6 +309,8 @@ pub(crate) use prescription::*;
 pub(crate) use settings::*;
 #[allow(unused_imports)]
 pub(crate) use stats::*;
+#[allow(unused_imports)]
+pub(crate) use stock_ledger::*;
 
 #[cfg(test)]
 mod tests;

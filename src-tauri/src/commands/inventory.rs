@@ -186,11 +186,20 @@ pub(crate) fn update_stock_impl(
         };
 
         let total_amount_cents = cents_mul(change, price_cents);
-        tx.execute(
-            "INSERT INTO inventory_history (medicine_id, medicine_name, type, quantity, price_cents, total_amount_cents, operator, notes, batch_id) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-            params![medicine_id, &medicine_name, hist_type, change, price_cents, total_amount_cents, &operator_str, &notes_str, inv_id],
-        )
-        .map_err(|e| e.to_string())?;
+        record_stock_change(
+            &tx,
+            &StockChangeRecord {
+                medicine_id,
+                medicine_name: &medicine_name,
+                history_type: hist_type,
+                quantity: change,
+                price_cents,
+                total_amount_cents,
+                operator: &operator_str,
+                notes: &notes_str,
+                batch_id: Some(inv_id),
+            },
+        )?;
 
         log_operation(
             &tx,
@@ -204,20 +213,16 @@ pub(crate) fn update_stock_impl(
         )?;
     } else {
         // ========== 出库逻辑（FEFO 近效期优先） ==========
-        // select_batches_fefo 内部已校验库存充足，不足时直接返回错误
-        let batches = select_batches_fefo(&tx, medicine_id, change)?;
+        // deduct_stock_fefo 统一选批 + 扣库存 + 写流水（不足时报缺口、不做部分扣减）
+        let batches = deduct_stock_fefo(
+            &tx,
+            medicine_id,
+            &medicine_name,
+            change,
+            &operator_str,
+            &notes_str,
+        )?;
         for b in &batches {
-            tx.execute(
-                "UPDATE inventory SET quantity=?1, updated_at=CURRENT_TIMESTAMP WHERE id=?2",
-                params![b.batch_qty - b.deduct, b.batch_id],
-            )
-            .map_err(|e| e.to_string())?;
-            let total_amount_cents = cents_mul(b.deduct, b.price_cents);
-            tx.execute(
-                "INSERT INTO inventory_history (medicine_id, medicine_name, type, quantity, price_cents, total_amount_cents, operator, notes, batch_id) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-                params![medicine_id, &medicine_name, hist_type, b.deduct, b.price_cents, total_amount_cents, &operator_str, &notes_str, b.batch_id],
-            )
-            .map_err(|e| e.to_string())?;
             log_operation(
                 &tx,
                 "STOCK",
@@ -235,75 +240,8 @@ pub(crate) fn update_stock_impl(
     Ok(())
 }
 
-/// FEFO 单批次的扣减计划（`select_batches_fefo` 的返回行）
-pub(crate) struct BatchDeduction {
-    pub(crate) batch_id: i64,
-    /// 扣减前该批次的当前库存
-    pub(crate) batch_qty: f64,
-    /// 本次实际扣减量
-    pub(crate) deduct: f64,
-    /// 该批次单价（整数分）
-    pub(crate) price_cents: Cents,
-    pub(crate) unit: String,
-    pub(crate) batch_no: String,
-}
-
-/// FEFO 批次选择：近效期优先出库，无效期的最后出库
-pub(crate) fn select_batches_fefo(
-    tx: &Connection,
-    medicine_id: i64,
-    needed: f64,
-) -> Result<Vec<BatchDeduction>, String> {
-    let mut stmt = tx
-        .prepare(
-            "SELECT id, batch_no, quantity, price_cents, unit FROM inventory
-             WHERE medicine_id=?1 AND quantity > 0
-             ORDER BY
-                CASE WHEN expiry_date IS NULL OR expiry_date = '' THEN 1 ELSE 0 END,
-                expiry_date ASC,
-                created_at ASC",
-        )
-        .map_err(|e| e.to_string())?;
-    let rows = stmt
-        .query_map(params![medicine_id], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, f64>(2)?,
-                row.get::<_, Cents>(3)?,
-                row.get::<_, String>(4)?,
-            ))
-        })
-        .map_err(|e| e.to_string())?;
-
-    let mut result = Vec::new();
-    let mut remaining = needed;
-    for r in rows {
-        let (batch_id, batch_no, qty, price_cents, unit) = r.map_err(|e| e.to_string())?;
-        if remaining <= 0.0 {
-            break;
-        }
-        let deduct = if qty >= remaining { remaining } else { qty };
-        result.push(BatchDeduction {
-            batch_id,
-            batch_qty: qty,
-            deduct,
-            price_cents,
-            unit,
-            batch_no,
-        });
-        remaining -= deduct;
-    }
-    // 浮点容差：1e-6 足过克/个单位的最小精度，避免浮点累加残值误判库存不足
-    const STOCK_EPSILON: f64 = 1e-6;
-    if remaining > STOCK_EPSILON {
-        let available = needed - remaining;
-        return Err(format!(
-            "库存不足：需要 {needed}，可用 {available}，缺口 {remaining}"
-        ));
-    }
-    Ok(result)
-}
+// BatchDeduction / select_batches_fefo / deduct_stock_fefo 已迁至 stock_ledger.rs
+// （v1.20.0 库存账本收敛），经 mod.rs re-export 继续以原名可用。
 
 /// 库存变更历史查询（支持按药材、类型、日期范围筛选）
 #[tauri::command]
@@ -476,13 +414,22 @@ pub(crate) fn adjust_stock_impl(
     )
     .map_err(|e| e.to_string())?;
 
-    // 写入变更历史
+    // 写入变更历史（走库存账本唯一入口）
     let total_amount_cents = cents_mul(abs_diff, price_cents);
-    tx.execute(
-        "INSERT INTO inventory_history (medicine_id, medicine_name, type, quantity, price_cents, total_amount_cents, operator, notes, batch_id) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-        params![medicine_id, &medicine_name, hist_type, abs_diff, price_cents, total_amount_cents, &operator_str, &notes_str, inventory_id],
-    )
-    .map_err(|e| e.to_string())?;
+    record_stock_change(
+        &tx,
+        &StockChangeRecord {
+            medicine_id,
+            medicine_name: &medicine_name,
+            history_type: hist_type,
+            quantity: abs_diff,
+            price_cents,
+            total_amount_cents,
+            operator: &operator_str,
+            notes: &notes_str,
+            batch_id: Some(inventory_id),
+        },
+    )?;
 
     log_operation(&tx, "STOCK", "inventory", inventory_id, &detail)?;
     tx.commit().map_err(|e| e.to_string())?;

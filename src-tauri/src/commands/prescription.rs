@@ -240,10 +240,17 @@ pub(crate) fn create_prescription_impl(
     let prescription_id = tx.last_insert_rowid();
 
     for item in &input.items {
-        // FEFO 跨批次扣减库存：按 单帖用量 × 帖数 出库
+        // FEFO 跨批次扣减库存：按 单帖用量 × 帖数 出库（账本统一选批+扣减+流水）
         let demand = item.quantity * dosage_count as f64;
-        let batches = select_batches_fefo(&tx, item.medicine_id, demand)
-            .map_err(|e| format!("药材 '{}' {}", item.medicine_name, e))?;
+        let batches = deduct_stock_fefo(
+            &tx,
+            item.medicine_id,
+            &item.medicine_name,
+            demand,
+            &p.created_by,
+            "处方出库",
+        )
+        .map_err(|e| format!("药材 '{}' {}", item.medicine_name, e))?;
 
         // 取第一个扣减批次作为处方明细的 batch_id（主要批次，用于列表展示参考）
         let primary_batch_id = batches.first().map(|b| b.batch_id);
@@ -267,31 +274,8 @@ pub(crate) fn create_prescription_impl(
         .map_err(|e| format!("写入处方明细失败: {e}"))?;
         let item_id = tx.last_insert_rowid();
 
-        // 逐批次扣减库存 + 写出库历史 + 记录扣减明细（用于删除时精确回扣）
+        // 记录批次扣减明细，删除处方时按此精确回扣
         for b in &batches {
-            tx.execute(
-                "UPDATE inventory SET quantity=?1, updated_at=CURRENT_TIMESTAMP WHERE id=?2",
-                params![b.batch_qty - b.deduct, b.batch_id],
-            )
-            .map_err(|e| format!("扣减库存失败: {e}"))?;
-
-            tx.execute(
-                "INSERT INTO inventory_history (medicine_id, medicine_name, type, quantity, price_cents, total_amount_cents, operator, notes, batch_id) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-                params![
-                    item.medicine_id,
-                    &item.medicine_name,
-                    "出库",
-                    b.deduct,
-                    b.price_cents,
-                    cents_mul(b.deduct, b.price_cents),
-                    &p.created_by,
-                    "处方出库",
-                    b.batch_id,
-                ],
-            )
-            .map_err(|e| e.to_string())?;
-
-            // 记录批次扣减明细，删除处方时按此精确回扣
             tx.execute(
                 "INSERT INTO prescription_item_batches (prescription_item_id, batch_id, quantity, price_cents) VALUES (?1,?2,?3,?4)",
                 params![item_id, b.batch_id, b.deduct, b.price_cents],
@@ -413,7 +397,7 @@ pub(crate) fn restore_stock_to_batch(
     Ok(())
 }
 
-/// 写入一条退库历史（total_amount_cents = cents_mul(qty, price_cents)）
+/// 写入一条退库历史（total_amount_cents = cents_mul(qty, price_cents)，走账本唯一入口）
 pub(crate) fn insert_refund_history(
     tx: &Connection,
     medicine_id: i64,
@@ -423,12 +407,20 @@ pub(crate) fn insert_refund_history(
     notes: &str,
     batch_id: Option<i64>,
 ) -> Result<(), String> {
-    tx.execute(
-        "INSERT INTO inventory_history (medicine_id, medicine_name, type, quantity, price_cents, total_amount_cents, operator, notes, batch_id) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-        params![medicine_id, medicine_name, "退库", qty, price_cents, cents_mul(qty, price_cents), "", notes, batch_id],
+    record_stock_change(
+        tx,
+        &StockChangeRecord {
+            medicine_id,
+            medicine_name,
+            history_type: "退库",
+            quantity: qty,
+            price_cents,
+            total_amount_cents: cents_mul(qty, price_cents),
+            operator: "",
+            notes,
+            batch_id,
+        },
     )
-    .map_err(|e| e.to_string())?;
-    Ok(())
 }
 
 /// 老数据回扣（009 迁移前无批次扣减明细）：整量回扣到"初始库存"或第一个批次
@@ -449,12 +441,21 @@ pub(crate) fn restore_old_data_stock(
         }
         None => create_recovery_batch(tx, medicine_id, total_qty)?,
     };
-    // 老数据无原始价格，记 0 以保持金额可追溯
-    tx.execute(
-        "INSERT INTO inventory_history (medicine_id, medicine_name, type, quantity, price_cents, total_amount_cents, operator, notes, batch_id) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-        params![medicine_id, medicine_name, "退库", total_qty, 0_i64, 0_i64, "", "删除处方回扣(老数据)", actual_batch_id],
-    )
-    .map_err(|e| e.to_string())?;
+    // 老数据无原始价格，记 0 以保持金额可追溯（走账本唯一入口）
+    record_stock_change(
+        tx,
+        &StockChangeRecord {
+            medicine_id,
+            medicine_name,
+            history_type: "退库",
+            quantity: total_qty,
+            price_cents: 0,
+            total_amount_cents: 0,
+            operator: "",
+            notes: "删除处方回扣(老数据)",
+            batch_id: Some(actual_batch_id),
+        },
+    )?;
     Ok(())
 }
 
