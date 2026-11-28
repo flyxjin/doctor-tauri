@@ -39,7 +39,7 @@ import EmptyState from '@/components/EmptyState';
 import QueryErrorAlert from '@/components/QueryErrorAlert';
 import TemplateSelector from '@/components/TemplateSelector';
 import { printHtmlInIframe } from '@/utils/print';
-import { invalidatePrescriptionData } from '@/utils/cacheInvalidation';
+import { invalidatePaymentData, invalidatePrescriptionData } from '@/utils/cacheInvalidation';
 import { formatError } from '@/utils/formatError';
 import { aggregateInventory } from '@/utils/inventory';
 import { checkAllergy } from '@/utils/allergy';
@@ -530,12 +530,8 @@ export default function PrescriptionPage() {
       recordPayment(vars.id, vars.amountCents, payMethod, payOperator.trim() || undefined, payNotes.trim() || undefined),
     onSuccess: (_id, vars) => {
       message.success(`已收款 ¥${formatCents(vars.amountCents)}（${paymentLabel(payMethod)}）`);
-      queryClient.invalidateQueries({ queryKey: ['prescriptions'] });
-      queryClient.invalidateQueries({ queryKey: ['patient-prescriptions'] });
-      // 收款影响日结/看板/统计口径，与 History 页保持一致的失效范围
-      queryClient.invalidateQueries({ queryKey: ['daily-settlement'] });
-      queryClient.invalidateQueries({ queryKey: ['dashboard'] });
-      queryClient.invalidateQueries({ queryKey: ['statistics'] });
+      // 收款影响处方/日结/看板/统计/患者消费统计，统一走集中失效（勿手写清单）
+      invalidatePaymentData(queryClient);
       setPaymentModal(null);
     },
     onError: (e: unknown) => message.error(formatError(e)),
@@ -581,11 +577,16 @@ export default function PrescriptionPage() {
       return;
     }
     // 确保库存数据已加载（复制处方后首次提交时可能尚未完成加载）
+    // fetchQuery 必须显式传 queryFn（v5 不会继承 useQuery 的 queryFn，缺了直接抛 Missing queryFn）
     let invData = inventory;
     if (!invData) {
       try {
         message.loading({ content: '库存数据加载中...', key: 'inv-loading' });
-        invData = await queryClient.fetchQuery({ queryKey: ['inventory'] });
+        invData = await queryClient.fetchQuery({
+          queryKey: ['inventory'],
+          queryFn: listInventory,
+          staleTime: 60 * 1000,
+        });
       } catch {
         message.error('库存数据加载失败，请稍后重试');
         return;

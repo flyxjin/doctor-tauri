@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   App,
   Button,
@@ -31,7 +31,7 @@ import {
   QuestionCircleOutlined,
 } from '@ant-design/icons';
 import type { MenuProps } from 'antd';
-import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   checkAndDownloadSilently,
@@ -248,6 +248,27 @@ export default function MainLayout() {
     contentRef.current?.scrollTo({ top: 0 });
   }, [location.pathname]);
 
+  // 带未保存拦截的跳转：侧栏菜单点击与 Ctrl+1~9 快捷键共用，
+  // 开处方页有未保存内容时确认后跳转，避免任何导航路径静默丢失录入
+  const navigateWithGuard = useCallback(
+    (target: string) => {
+      if (target === location.pathname) return;
+      if (hasUnsavedChanges()) {
+        modal.confirm({
+          title: '存在未保存的处方内容',
+          content: '离开当前页面后未保存的处方明细将丢失，确定要离开吗？',
+          okText: '离开',
+          cancelText: '留在此页',
+          okButtonProps: { danger: true },
+          onOk: () => navigate(target),
+        });
+      } else {
+        navigate(target);
+      }
+    },
+    [navigate, location.pathname, modal],
+  );
+
   // 全局快捷键：Ctrl+1~9 切换页面；F1 打开帮助
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -260,27 +281,13 @@ export default function MainLayout() {
         const n = Number(e.key);
         if (Number.isInteger(n) && n >= 1 && n <= NAV_ITEMS.length) {
           e.preventDefault();
-          const target = NAV_ITEMS[n - 1].key;
-          if (target === location.pathname) return;
-          if (hasUnsavedChanges()) {
-            // 开处方页有未保存内容：确认后跳转，避免误触快捷键丢失录入
-            modal.confirm({
-              title: '存在未保存的处方内容',
-              content: '离开当前页面后未保存的处方明细将丢失，确定要离开吗？',
-              okText: '离开',
-              cancelText: '留在此页',
-              okButtonProps: { danger: true },
-              onOk: () => navigate(target),
-            });
-          } else {
-            navigate(target);
-          }
+          navigateWithGuard(NAV_ITEMS[n - 1].key);
         }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [navigate, location.pathname, modal]);
+  }, [navigateWithGuard]);
 
   // 备份提醒：距最近一次备份超过 7 天（或从未备份）时提示，商业数据安全标配
   useEffect(() => {
@@ -449,16 +456,12 @@ export default function MainLayout() {
 
   const buildMenuItems = useMemo((): MenuProps['items'] => {
     const findItem = (key: string) => NAV_ITEMS.find((i) => i.key === key)!;
-    const linkLabel = (key: string) => {
-      const item = findItem(key);
-      return <Link to={item.key}>{item.label}</Link>;
-    };
 
     const items: NonNullable<MenuProps['items']> = [
       {
         key: '/',
         icon: findItem('/').icon,
-        label: linkLabel('/'),
+        label: findItem('/').label,
       },
       ...MENU_GROUPS.map((g) => ({
         key: g.key,
@@ -466,17 +469,17 @@ export default function MainLayout() {
         children: g.children.map((k) => ({
           key: k,
           icon: findItem(k).icon,
-          label: linkLabel(k),
+          label: findItem(k).label,
         })),
       })),
       {
         key: '/settings',
         icon: findItem('/settings').icon,
-        label: linkLabel('/settings'),
+        label: findItem('/settings').label,
       },
     ];
     return items;
-    // NAV_ITEMS/MENU_GROUPS 为模块级常量，无需入依赖
+    // NAV_ITEMS/MENU_GROUPS 为模块级常量，无需入依赖；跳转统一走 Menu onClick（navigateWithGuard）
   }, []);
 
   const currentLabel = NAV_ITEMS.find((item) => item.key === selectedKey)?.label ?? '首页概览';
@@ -508,6 +511,7 @@ export default function MainLayout() {
           selectedKeys={[selectedKey]}
           openKeys={collapsed ? [] : openKeys}
           onOpenChange={(keys) => setOpenKeys(keys as string[])}
+          onClick={({ key }) => navigateWithGuard(String(key))}
           items={buildMenuItems}
           style={{ borderRight: 0 }}
           inlineCollapsed={collapsed}
