@@ -18,7 +18,8 @@
 │ commands/: 57 个 #[tauri::command] 按业务域分文件 │
 │   （medicine/inventory/prescription/patient/      │
 │    settings/payment/stats/import_export/logs/     │
-│    backup + mod.rs 共享辅助 + tests.rs）          │
+│    backup + stock_ledger 库存账本（流水/FEFO 扣减 │
+│    唯一入口）+ mod.rs 共享辅助 + tests.rs）        │
 │ security.rs: 应用锁（PIN+恢复码）+ 备份 DPAPI 加密 │
 │ db.rs: SQLite 连接（Mutex 串行）+ 版本化迁移       │
 │ backup.rs: 备份核心（手动命令与每日自动共用）       │
@@ -46,6 +47,7 @@
 | `src-tauri/src/security.rs` | 应用锁（PBKDF2 PIN + 8 位恢复码 + 锁定状态机）+ 备份 DPAPI 加解密 | 配置存 `app_settings` KV |
 | `src-tauri/src/db.rs` | 连接 PRAGMA 调优 + `MIGRATIONS` 数组 + schema_migrations 幂等迁移 | 新迁移在此数组追加（防漏有测试） |
 | `src-tauri/src/backup.rs` | 备份核心：checkpoint→复制→SHA256→（DPAPI 加密）→清单；每日自动备份与保留策略 | 手动命令与启动共用 |
+| `src-tauri/src/commands/stock_ledger.rs` | 库存账本：`record_stock_change` 流水唯一写入 + `deduct_stock_fefo` FEFO 扣减唯一应用 | v1.20.0 收敛，防漏守卫测试在文件内 |
 | `src-tauri/src/updater.rs` | 更新链路：Gitee API → 版本比较 → 下载（URL 白名单）→ SHA256 → 安装（路径校验） | |
 | `src-tauri/migrations/*.sql` | 编译期 `include_str!` 嵌入，文件名升序执行 | 命名 `NNN_描述.sql` |
 
@@ -53,11 +55,12 @@
 
 ### 3.1 批次与 FEFO 出库
 - 库存以**批次**为最小单位（`inventory` 表，一药多批）；
-- 出库/开方扣减统一走 `select_batches_fefo`：`ORDER BY 无效期最后 → expiry_date ASC → created_at ASC`，逐批扣完自动切下一批，总量不足时报缺口并**不做部分扣减**；
+- 出库/开方扣减统一走 `stock_ledger::deduct_stock_fefo`（内部 `select_batches_fefo`：`ORDER BY 无效期最后 → expiry_date ASC → created_at ASC`）：逐批扣完自动切下一批，总量不足时报缺口并**不做部分扣减**；
+- **库存流水唯一入口**：`stock_ledger::record_stock_change` 是 `inventory_history` 全库唯一 INSERT（入库/出库/调账/导入/处方出库/退库皆经此），防漏守卫测试 `test_history_insert_is_centralized` 拦截复贴（v1.20.0 起此前 8 份字面量拷贝已收敛）；
 - 效期/生产日期入库时经 `validate_ymd` 严格校验 `YYYY-MM-DD`——字符串排序直接参与 FEFO，格式不校验会静默错乱。
 
 ### 3.2 处方扣减与删除回扣（最易出错的区域）
-- 开方时：每个明细行按 FEFO 扣减，并把每批次的扣减量写入关联表 `prescription_item_batches`（pib）；
+- 开方时：每个明细行走 `deduct_stock_fefo` 扣减（扣减计划再用于写 pib），并把每批次的扣减量写入关联表 `prescription_item_batches`（pib）；
 - 删除处方：`restore_prescription_stock` 统一入口——
   - **新数据**（有 pib 明细）：按明细精确回扣；pib 按（处方，药材）聚合覆盖同名多行，**必须按 medicine_id 去重只回扣一次**（历史 bug，有回归测试）；
   - **老数据**（009 迁移前无明细）：各行独立整量回扣到 fallback 批次（"初始库存"或第一批次）；
@@ -136,12 +139,13 @@
 | 层 | 位置 | 覆盖 |
 |----|------|------|
 | 后端 | `commands/tests.rs` | FEFO 顺序/跨批回扣/双重回扣回归/删除回退/导入规则/求和校验/URL 白名单/日期校验/本地业务日期/收款校验与作废冲正/复诊提醒口径/CSV 注入/还原强制校验（缺清单/缺校验值/不匹配/明文与加密往返）/迁移注册防漏。测试全部**直接调用 `*_impl(&Connection)` 真身**（v1.19.0 起，不再复写 SQL 模拟；高风险域 update_stock/adjust_stock/list_* /get_dashboard_data/batch_import/list_prescriptions 已薄壳化） |
+| 后端 | `commands/stock_ledger.rs` | 流水 INSERT 集中化防漏守卫（`test_history_insert_is_centralized`，v1.20.0） |
 | 后端 | `security.rs` | PIN 哈希往返与规则、锁定状态机、恢复码流程、setup 防绕过、DPAPI 加解密与篡改 |
 | 后端 | `backup.rs` / `db.rs` | 备份往返（含加密）、保留策略 / 迁移幂等、外键、还原替换 |
 | 后端 | `updater.rs` / `compatibility.rs` | 版本比较与 SHA256 解析 / 十八反十九畏矩阵 |
 | 前端 | `src/**/*.test.ts(x)` 共 90 个 | CSV 往返（引号内换行/注入防护）/ 剂量解析 / 过敏匹配 / 库存聚合 / 模板服务 / 开方保存流程 / 盘点 / **演示模式契约** |
 
-后端合计 113、前端合计 98。运行：`npm test`（vitest）、`cargo test --lib`；门禁：CI 同时跑 `tsc` / `eslint` / `cargo clippy -D warnings` / `cargo fmt --check`。
+后端合计 114、前端合计 98。运行：`npm test`（vitest）、`cargo test --lib`；门禁：CI 同时跑 `tsc` / `eslint` / `cargo clippy -D warnings` / `cargo fmt --check`。
 
 ## 5. 代码约定
 
@@ -161,4 +165,4 @@
 
 ---
 
-*最后更新：2026-11-28（对应 V1.19.0，后端 113 + 前端 98 测试）*
+*最后更新：2026-11-28（对应 V1.20.0，后端 114 + 前端 98 测试）*

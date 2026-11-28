@@ -2,6 +2,30 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/) 规范。
 
+## [1.20.0] - 2026-11-28 — 库存账本模块：流水与扣减收敛为唯一入口
+
+### 变更（内部架构，无用户可见行为变化）
+
+- **新增 `commands/stock_ledger.rs`** —
+  - `record_stock_change`：`inventory_history` 流水的**全库唯一 INSERT**。
+    此前 8 份字面量拷贝散布 4 个文件（入库/出库/调账/批量导入×2/处方出库/退库×2），
+    v1.18.0 金额迁移曾被被迫横扫全部拷贝；收敛后 schema 再变只动一处。
+  - `deduct_stock_fefo`：FEFO 扣减的**唯一应用入口**（开方扣减与出库两条手写循环收敛），
+    拥有"总量不足报缺口、不做部分扣减、逐批流水必写"的不变量；
+    调用方只消费返回的扣减计划做外延（开方写 pib 扣减明细、出库逐批记操作日志）。
+  - `select_batches_fefo` / `BatchDeduction` 自 inventory.rs 原样迁入。
+- **职责边界**：处方删除的回扣 helper（restore_*）留在 prescription.rs——它们承载
+  "删除处方"的业务语义（pib 明细、fallback 批次策略），仅通过账本共享流水写入。
+- **防漏守卫测试** `test_history_insert_is_centralized` — 扫描全部 Rust 源码，流水
+  INSERT 生产字面量只允许出现在 stock_ledger.rs（复贴回潮直接测试失败；测试 fixture
+  列清单不同不受影响）。
+
+### 验证
+
+- `cargo test`：114 passed（113 + 新守卫）；`cargo clippy -D warnings`：0 警告；
+  `cargo fmt --check`：通过；
+- 前端无改动，例行门禁同过（`tsc` / `eslint` / `vitest` 98 passed / `vite build`）。
+
 ## [1.19.0] - 2026-11-28 — 命令薄壳化 + 模拟测试清零 + 三处交互缺陷修复
 
 ### 修复（用户可见）

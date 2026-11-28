@@ -167,6 +167,14 @@
   开方页收款失效统一走 invalidatePaymentData（修复漏失效患者消费统计）；
   开方页库存兜底 fetchQuery 补 queryFn（原兜底路径必抛 Missing queryFn）。
   其余命令薄壳化继续按域推进（medicine/patient/settings 等低风险读命令随后续轮次补齐）
+- ✅ **库存账本模块 stock_ledger**（v1.20.0）— `inventory_history` 流水 INSERT 的 8 份
+  字面量拷贝（处方 ×3 / 库存 ×3 / 导入 ×2）收敛为 `record_stock_change` 唯一入口；
+  开方扣减与出库两处手写 FEFO 循环收敛为 `deduct_stock_fefo` 唯一应用入口
+  （不足报缺口不部分扣减、逐批流水必写的不变量归账本所有）；`select_batches_fefo` /
+  `BatchDeduction` 自 inventory.rs 原样迁入；处方删除的回扣 helper 留在 prescription.rs
+  （属删除处方的业务语义），仅共享流水写入。新增防漏守卫测试
+  `test_history_insert_is_centralized`（复贴流水 INSERT 直接触发测试失败，测试 fixture
+  形态不同不受影响）。下一批候选：查询键工厂 / IPC 三方对账 / 收款组件化 / 时间口径 helper
 
 ### 挂起项（按既定结论延后，勿遗忘）
 
