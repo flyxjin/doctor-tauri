@@ -47,6 +47,7 @@ import {
 import { formatError } from '@/utils/formatError';
 import { formatCents } from '@/utils/money';
 import { invalidateStockData } from '@/utils/cacheInvalidation';
+import { queryKeys } from '@/utils/queryKeys';
 import {
   EXPIRY_WARN_DAYS,
   aggregateInventory,
@@ -93,7 +94,7 @@ export default function InventoryPage() {
   const { exportCsv } = useCsvExport({ filenamePrefix: 'inventory_export', label: '库存记录' });
 
   const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
-    queryKey: ['inventory'],
+    queryKey: queryKeys.inventory,
     queryFn: listInventory,
     // 库存变更频率中等，缓存 1 分钟；出入库后由 mutation 失效
     staleTime: 60 * 1000,
@@ -101,7 +102,7 @@ export default function InventoryPage() {
 
   // 效期预警阈值：可由设置页配置（app_settings.expiry_warn_days），缺省 30 天
   const { data: appSettings } = useQuery({
-    queryKey: ['app-settings'],
+    queryKey: queryKeys.appSettings,
     queryFn: getAppSettings,
     staleTime: 5 * 60 * 1000,
   });
@@ -110,7 +111,7 @@ export default function InventoryPage() {
 
   // 效期预警批次（阈值内到期或已过期）
   const { data: expiringData } = useQuery({
-    queryKey: ['expiring-batches', expiryWarnDays],
+    queryKey: queryKeys.expiringBatches.list(expiryWarnDays),
     queryFn: () => listExpiringBatches(expiryWarnDays),
     staleTime: 60 * 1000,
   });
@@ -124,7 +125,7 @@ export default function InventoryPage() {
     refetch: historyRefetch,
     isFetching: historyFetching,
   } = useQuery({
-    queryKey: ['inventory-history', historyTarget?.medicine_id],
+    queryKey: queryKeys.inventoryHistory.list(historyTarget?.medicine_id),
     queryFn: () => listInventoryHistory(historyTarget!.medicine_id, undefined, undefined, undefined, 100),
     enabled: !!historyTarget,
   });

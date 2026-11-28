@@ -32,6 +32,7 @@ import QueryErrorAlert from '@/components/QueryErrorAlert';
 import { useCrudMutations } from '@/hooks/useCrudMutations';
 import { useCsvExport } from '@/hooks/useCsvExport';
 import { aggregateInventory } from '@/utils/inventory';
+import { queryKeys } from '@/utils/queryKeys';
 
 const { Text } = Typography;
 
@@ -78,7 +79,7 @@ export default function MedicineList() {
   const { exportCsv } = useCsvExport({ filenamePrefix: 'medicines_export', label: '药材记录' });
 
   const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
-    queryKey: ['medicines', keyword, category, nature],
+    queryKey: queryKeys.medicines.list(keyword || undefined, category ?? undefined, nature ?? undefined),
     queryFn: () => listMedicines(keyword || undefined, category, nature),
     // 药材库变更频率低，缓存 5 分钟；CRUD 后由 useCrudMutations 失效
     staleTime: 5 * 60 * 1000,
@@ -88,7 +89,7 @@ export default function MedicineList() {
 
   // 获取库存数据用于显示库存量与最低库存列
   const { data: inventoryData } = useQuery({
-    queryKey: ['inventory'],
+    queryKey: queryKeys.inventory,
     queryFn: listInventory,
     staleTime: 60 * 1000,
   });
@@ -98,7 +99,7 @@ export default function MedicineList() {
 
   const { create: createMutation, update: updateMutation, remove: deleteMutation } =
     useCrudMutations<Medicine>({
-      queryKey: ['medicines'],
+      queryKey: queryKeys.medicines.all,
       invalidateKeys: [['dashboard'], ['inventory'], ['expiring-batches']],
       createFn: createMedicine,
       updateFn: updateMedicine,

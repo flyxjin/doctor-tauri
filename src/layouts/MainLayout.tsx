@@ -48,6 +48,7 @@ import { formatFileSize } from '@/utils/format';
 import { formatError } from '@/utils/formatError';
 import { showRecoveryCodeModal } from '@/utils/lockRecovery';
 import { hasUnsavedChanges } from '@/utils/unsavedGuard';
+import { queryKeys } from '@/utils/queryKeys';
 import { APP_VERSION } from '@/constants/version';
 import { useThemeMode } from '@/theme/ThemeContext';
 import type { LegacyInstall } from '@/types';
@@ -114,7 +115,7 @@ export default function MainLayout() {
 
   // 旧版（管理员安装）残留检测：用于更新弹窗的迁移提示与一次性清理引导
   const { data: legacyInstall } = useQuery({
-    queryKey: ['legacy-install'],
+    queryKey: queryKeys.legacyInstall,
     queryFn: detectLegacyInstall,
     staleTime: 60 * 1000,
   });
@@ -123,14 +124,14 @@ export default function MainLayout() {
 
   // 全局设置（诊所信息 / 效期预警天数 / 向导完成标记）：与系统设置页共享同一份缓存
   const { data: appSettings } = useQuery({
-    queryKey: ['app-settings'],
+    queryKey: queryKeys.appSettings,
     queryFn: getAppSettings,
     staleTime: 5 * 60 * 1000,
   });
 
   // 首次使用向导：全新安装（无患者无处方）且未完成过向导时弹出
   const { data: freshInstall } = useQuery({
-    queryKey: ['fresh-install'],
+    queryKey: queryKeys.freshInstall,
     queryFn: isFreshInstall,
     staleTime: Infinity,
   });
@@ -215,7 +216,7 @@ export default function MainLayout() {
         }
 
         await setAppSetting('first_run_done', '1');
-        await queryClient.invalidateQueries({ queryKey: ['app-settings'] });
+        await queryClient.invalidateQueries({ queryKey: queryKeys.appSettings });
         setWizardOpen(false);
         if (recovery) {
           message.success('基础设置完成，应用锁已启用');
@@ -225,7 +226,7 @@ export default function MainLayout() {
         }
       } else {
         await setAppSetting('first_run_done', '1');
-        await queryClient.invalidateQueries({ queryKey: ['app-settings'] });
+        await queryClient.invalidateQueries({ queryKey: queryKeys.appSettings });
         setWizardOpen(false);
         message.success('已跳过向导，可随时在「系统设置」补充诊所信息');
       }

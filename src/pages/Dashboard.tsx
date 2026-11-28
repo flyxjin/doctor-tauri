@@ -17,11 +17,12 @@ import EmptyState from '@/components/EmptyState';
 import TrendChart from '@/components/TrendChart';
 import QueryErrorAlert from '@/components/QueryErrorAlert';
 import { formatCents } from '@/utils/money';
+import { queryKeys } from '@/utils/queryKeys';
 
 export default function Dashboard() {
   const navigate = useNavigate();
   const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
-    queryKey: ['dashboard'],
+    queryKey: queryKeys.dashboard,
     queryFn: getDashboardData,
     staleTime: 30 * 1000,
   });

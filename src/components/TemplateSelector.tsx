@@ -9,6 +9,7 @@ import {
   type PrescriptionTemplate,
 } from '@/services/templateService';
 import { listMyTemplates, deleteMyTemplate } from '@/api/tauri';
+import { queryKeys } from '@/utils/queryKeys';
 import type { MyTemplate } from '@/types';
 
 interface Props {
@@ -28,7 +29,7 @@ export default function TemplateSelector({ open, onClose, onSelect }: Props) {
 
   // 我的方剂（数据库），转成与经典方一致的形状参与搜索/筛选
   const { data: myTemplates } = useQuery({
-    queryKey: ['my-templates'],
+    queryKey: queryKeys.myTemplates,
     queryFn: listMyTemplates,
     enabled: open,
   });
@@ -70,7 +71,7 @@ export default function TemplateSelector({ open, onClose, onSelect }: Props) {
     if (!mine || mine.id === null) return;
     try {
       await deleteMyTemplate(mine.id);
-      queryClient.invalidateQueries({ queryKey: ['my-templates'] });
+      queryClient.invalidateQueries({ queryKey: queryKeys.myTemplates });
     } catch (e) {
       console.error('删除我的方剂失败:', e);
     }

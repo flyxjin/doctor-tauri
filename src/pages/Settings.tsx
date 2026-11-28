@@ -64,6 +64,7 @@ import QueryErrorAlert from '@/components/QueryErrorAlert';
 import { compareVersions, formatFileSize } from '@/utils/format';
 import { formatError } from '@/utils/formatError';
 import { showRecoveryCodeModal } from '@/utils/lockRecovery';
+import { queryKeys } from '@/utils/queryKeys';
 import { APP_VERSION } from '@/constants/version';
 import type { BackupEntry, DownloadProgress, OperationLog, UpdateInfo } from '@/types';
 
@@ -96,7 +97,7 @@ export default function SettingsPage() {
 
   // 数据安全：应用锁状态 + PIN 管理弹窗
   const { data: securityStatus, refetch: refetchSecurity } = useQuery({
-    queryKey: ['security-status'],
+    queryKey: queryKeys.securityStatus,
     queryFn: getSecurityStatus,
   });
   const [lockModal, setLockModal] = useState<null | 'setup' | 'change' | 'disable'>(null);
@@ -188,13 +189,13 @@ export default function SettingsPage() {
   };
 
   const { data: backups, isLoading: backupsLoading, isError: backupsError, error: backupsErr, refetch: refetchBackups, isFetching: backupsFetching } = useQuery({
-    queryKey: ['backups'],
+    queryKey: queryKeys.backups,
     queryFn: listBackups,
   });
 
   // 诊所信息（打印处方笺抬头）：加载后回填，保存逐键写入 app_settings
   const { data: appSettings } = useQuery({
-    queryKey: ['app-settings'],
+    queryKey: queryKeys.appSettings,
     queryFn: getAppSettings,
     staleTime: 5 * 60 * 1000,
   });
@@ -222,7 +223,7 @@ export default function SettingsPage() {
       await setAppSetting('clinic_phone', clinicPhone.trim());
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['app-settings'] });
+      queryClient.invalidateQueries({ queryKey: queryKeys.appSettings });
       message.success('设置已保存：诊所信息将用于打印抬头，效期预警天数即时生效');
     },
     onError: (e: unknown) => message.error(formatError(e)),
@@ -234,7 +235,7 @@ export default function SettingsPage() {
   const toggleBackupEncryption = async (on: boolean) => {
     try {
       await setAppSetting('backup_encrypted', on ? '1' : '0');
-      queryClient.invalidateQueries({ queryKey: ['app-settings'] });
+      queryClient.invalidateQueries({ queryKey: queryKeys.appSettings });
       message.success(
         on ? '新备份将使用 DPAPI 加密' : '新备份将不加密（已有备份仍按其清单状态处理）',
       );
@@ -244,7 +245,11 @@ export default function SettingsPage() {
   };
 
   const { data: operationLogs, isLoading: logsLoading, isError: logsError, error: logsErr, refetch: refetchLogs, isFetching: logsFetching } = useQuery({
-    queryKey: ['operation-logs', logType, logDateRange?.[0]?.format('YYYY-MM-DD'), logDateRange?.[1]?.format('YYYY-MM-DD')],
+    queryKey: queryKeys.operationLogs.list(
+      logType,
+      logDateRange?.[0]?.format('YYYY-MM-DD'),
+      logDateRange?.[1]?.format('YYYY-MM-DD'),
+    ),
     queryFn: () =>
       listOperationLogs(
         logType,
@@ -359,7 +364,7 @@ export default function SettingsPage() {
     mutationFn: createBackup,
     onSuccess: (info) => {
       message.success(`备份成功：${info.backup_path}`);
-      queryClient.invalidateQueries({ queryKey: ['backups'] });
+      queryClient.invalidateQueries({ queryKey: queryKeys.backups });
     },
     onError: (e: unknown) => message.error(`备份失败：${formatError(e)}`),
   });
@@ -379,7 +384,7 @@ export default function SettingsPage() {
     mutationFn: deleteBackup,
     onSuccess: () => {
       message.success('备份已删除');
-      queryClient.invalidateQueries({ queryKey: ['backups'] });
+      queryClient.invalidateQueries({ queryKey: queryKeys.backups });
     },
     onError: (e: unknown) => message.error(`删除备份失败：${formatError(e)}`),
   });

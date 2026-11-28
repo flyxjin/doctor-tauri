@@ -45,6 +45,7 @@ import EmptyState from '@/components/EmptyState';
 import QueryErrorAlert from '@/components/QueryErrorAlert';
 import { formatError } from '@/utils/formatError';
 import { formatCents } from '@/utils/money';
+import { queryKeys } from '@/utils/queryKeys';
 
 const { RangePicker } = DatePicker;
 const { Title } = Typography;
@@ -123,7 +124,7 @@ export default function HistoryPage() {
 
   // 打印抬头（诊所信息）：与处方打印共用 ['app-settings'] 缓存
   const { data: appSettings } = useQuery({
-    queryKey: ['app-settings'],
+    queryKey: queryKeys.appSettings,
     queryFn: getAppSettings,
     staleTime: 5 * 60 * 1000,
   });
@@ -145,7 +146,7 @@ export default function HistoryPage() {
   const [settleOpen, setSettleOpen] = useState(false);
   const [settleDate, setSettleDate] = useState<Dayjs>(dayjs());
   const { data: settlement, isFetching: settleFetching } = useQuery<DailySettlement>({
-    queryKey: ['daily-settlement', settleDate.format('YYYY-MM-DD')],
+    queryKey: queryKeys.dailySettlement.detail(settleDate.format('YYYY-MM-DD')),
     queryFn: () => getDailySettlement(settleDate.format('YYYY-MM-DD')),
     enabled: settleOpen,
   });
@@ -159,7 +160,7 @@ export default function HistoryPage() {
   const endDate = dateRange?.[1]?.format('YYYY-MM-DD');
 
   const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
-    queryKey: ['prescriptions', keyword, startDate, endDate],
+    queryKey: queryKeys.prescriptions.list(keyword, startDate, endDate),
     queryFn: () => listPrescriptions(keyword || undefined, startDate, endDate, 500),
     // 处方历史变更频率中等，缓存 1 分钟；新建/删除后由 mutation 失效
     staleTime: 60 * 1000,

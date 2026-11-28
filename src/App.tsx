@@ -9,6 +9,7 @@ import ErrorBoundary from '@/components/ErrorBoundary';
 import LockScreen from '@/components/LockScreen';
 import { getSecurityStatus } from '@/api/tauri';
 import { formatError } from '@/utils/formatError';
+import { queryKeys } from '@/utils/queryKeys';
 import { ThemeProvider, useThemeMode, type ThemeMode } from '@/theme/ThemeContext';
 
 /** 路由懒加载：按需加载页面组件，减小首屏包体积 */
@@ -160,7 +161,7 @@ function SecurityGate({ children }: { children: React.ReactNode }) {
     refetch,
     isFetching,
   } = useQuery({
-    queryKey: ['security-status'],
+    queryKey: queryKeys.securityStatus,
     queryFn: getSecurityStatus,
     staleTime: 0,
   });

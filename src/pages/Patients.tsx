@@ -47,6 +47,7 @@ import { useCrudMutations } from '@/hooks/useCrudMutations';
 import { useCopyToPrescription } from '@/hooks/useCopyToPrescription';
 import { useCsvExport } from '@/hooks/useCsvExport';
 import { formatCents } from '@/utils/money';
+import { queryKeys } from '@/utils/queryKeys';
 
 const { TextArea } = Input;
 const { Title, Text } = Typography;
@@ -71,7 +72,7 @@ export default function Patients() {
   const { exportCsv } = useCsvExport({ filenamePrefix: 'patients_export', label: '患者档案' });
 
   const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
-    queryKey: ['patients', keyword],
+    queryKey: queryKeys.patients.list(keyword || undefined),
     queryFn: () => listPatients(keyword || undefined),
     // 患者档案变更频率低，缓存 5 分钟；CRUD 后由 useCrudMutations 失效
     staleTime: 5 * 60 * 1000,
@@ -81,7 +82,7 @@ export default function Patients() {
 
   const { create: createMutation, update: updateMutation, remove: deleteMutation } =
     useCrudMutations<Patient>({
-      queryKey: ['patients'],
+      queryKey: queryKeys.patients.all,
       invalidateKeys: [['dashboard']],
       createFn: createPatient,
       updateFn: updatePatient,
@@ -407,7 +408,7 @@ function PatientDetailDrawer({ patient, onClose }: PatientDetailDrawerProps) {
     refetch: refetchPrescriptions,
     isFetching: prescriptionsFetching,
   } = useQuery({
-    queryKey: ['patient-prescriptions', patient?.name],
+    queryKey: queryKeys.patientPrescriptions.detail(patient?.name),
     queryFn: () => listPrescriptions(patient!.name, undefined, undefined, 100),
     enabled: !!patient,
   });
@@ -418,7 +419,7 @@ function PatientDetailDrawer({ patient, onClose }: PatientDetailDrawerProps) {
     isError: statsError,
     error: statsErr,
   } = useQuery({
-    queryKey: ['patient-statistics', patient?.name],
+    queryKey: queryKeys.patientStatistics.detail(patient?.name),
     queryFn: () => getPatientStatistics(patient!.id!, patient!.name),
     enabled: !!patient,
   });

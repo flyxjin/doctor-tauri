@@ -46,6 +46,7 @@ import { checkAllergy } from '@/utils/allergy';
 import { parseDefaultDosage } from '@/utils/dosage';
 import { setUnsavedChanges } from '@/utils/unsavedGuard';
 import { formatCents } from '@/utils/money';
+import { queryKeys } from '@/utils/queryKeys';
 import type { Medicine, Patient, PrescriptionItem, PrescriptionWithItems } from '@/types';
 import type { PrescriptionTemplate } from '@/services/templateService';
 import { PRESCRIPTION_COPY_KEY } from '@/constants/prescription';
@@ -87,7 +88,7 @@ export default function PrescriptionPage() {
 
   // 患者档案列表（用于患者姓名 AutoComplete 与过敏史回填）
   const { data: patients, isError: patientsError, error: patientsErr, refetch: refetchPatients, isFetching: patientsFetching } = useQuery({
-    queryKey: ['patients', ''],
+    queryKey: queryKeys.patients.list(),
     queryFn: () => listPatients(undefined),
     staleTime: 5 * 60 * 1000,
   });
@@ -95,14 +96,14 @@ export default function PrescriptionPage() {
   // 药材搜索：整库拉取 + 前端三路过滤（药材名/别名/拼音码），
   // 支持拼音首字母（如 dh→大黄/当归）与全拼检索；4 元 key 与 MedicineList 页共用缓存
   const { data: medicines, isError: medicinesError, error: medicinesErr, refetch: refetchMedicines, isFetching: medicinesFetching } = useQuery({
-    queryKey: ['medicines', undefined, undefined, undefined],
+    queryKey: queryKeys.medicines.list(),
     queryFn: () => listMedicines(undefined, undefined),
     staleTime: 5 * 60 * 1000,
   });
 
   // 库存（用于取价格/单位与库存校验）
   const { data: inventory, isError: inventoryError, error: inventoryErr, refetch: refetchInventory, isFetching: inventoryFetching } = useQuery({
-    queryKey: ['inventory'],
+    queryKey: queryKeys.inventory,
     queryFn: listInventory,
     staleTime: 60 * 1000,
   });
@@ -277,7 +278,7 @@ export default function PrescriptionPage() {
   // 配伍禁忌检查（至少两味药才检查）
   const names = useMemo(() => items.map((i) => i.medicine_name), [items]);
   const { data: conflicts } = useQuery({
-    queryKey: ['compatibility', names.join('|')],
+    queryKey: queryKeys.compatibility.check(names),
     queryFn: () => checkCompatibility(names),
     enabled: names.length >= 2,
   });
@@ -358,9 +359,9 @@ export default function PrescriptionPage() {
       const missing: string[] = [];
 
       // 2. 一次拉取全部药材，内存中按名称匹配（消除 N 次 invoke 调用）；
-      //    fetchQuery 命中 ['medicines', ...] 缓存（staleTime 5 分钟内不发请求）
+      //    fetchQuery 命中药材列表缓存（staleTime 5 分钟内不发请求）
       const allMedicines = await queryClient.fetchQuery({
-        queryKey: ['medicines', undefined, undefined, undefined],
+        queryKey: queryKeys.medicines.list(),
         queryFn: () => listMedicines(undefined, undefined),
         staleTime: 5 * 60 * 1000,
       });
@@ -469,7 +470,7 @@ export default function PrescriptionPage() {
   // 煎服法（用法）单独监听：另存为我的方剂时写入模板 description，避免与主治混淆
   const usageMethodWatch = Form.useWatch('usage_method', form);
   const recentPrescriptions = useQuery({
-    queryKey: ['patient-recent', patientNameWatch ?? ''],
+    queryKey: queryKeys.patientRecent.recent(patientNameWatch),
     queryFn: async () => {
       const list = await listPrescriptions(
         patientNameWatch || undefined,
@@ -549,7 +550,7 @@ export default function PrescriptionPage() {
       ),
     onSuccess: (_id, vars) => {
       message.success(`已保存为我的方剂「${vars.name}」，可在方剂模板中调用`);
-      queryClient.invalidateQueries({ queryKey: ['my-templates'] });
+      queryClient.invalidateQueries({ queryKey: queryKeys.myTemplates });
       setSaveTplOpen(false);
     },
     onError: (e: unknown) => message.error(formatError(e)),
@@ -583,7 +584,7 @@ export default function PrescriptionPage() {
       try {
         message.loading({ content: '库存数据加载中...', key: 'inv-loading' });
         invData = await queryClient.fetchQuery({
-          queryKey: ['inventory'],
+          queryKey: queryKeys.inventory,
           queryFn: listInventory,
           staleTime: 60 * 1000,
         });

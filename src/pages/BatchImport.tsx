@@ -25,6 +25,7 @@ import {
   saveTextToDownloads,
 } from '@/api/tauri';
 import EmptyState from '@/components/EmptyState';
+import { invalidateMedicineData, invalidateStockData } from '@/utils/cacheInvalidation';
 import { parseCsvText, recordsFromRows } from '@/utils/csv';
 import { formatError } from '@/utils/formatError';
 import type { BatchImportResult, MedicineImportRecord } from '@/types';
@@ -46,11 +47,10 @@ export default function BatchImportPage() {
     mutationFn: batchImportMedicines,
     onSuccess: (data) => {
       message.success(`导入完成：新增 ${data.inserted} 条，更新 ${data.updated} 条`);
-      queryClient.invalidateQueries({ queryKey: ['medicines'] });
-      queryClient.invalidateQueries({ queryKey: ['inventory'] });
-      // 导入会新建批次，影响效期预警横幅
-      queryClient.invalidateQueries({ queryKey: ['expiring-batches'] });
-      queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+      // 导入 = 药材主数据 UPSERT + 库存批次/流水/效期 + 看板，走集中失效
+      // （原手写清单漏了 inventory-history，导入写入的流水不会刷新库存历史抽屉）
+      invalidateMedicineData(queryClient);
+      invalidateStockData(queryClient);
       setResult(data);
     },
     onError: (e: unknown) => message.error(formatError(e)),

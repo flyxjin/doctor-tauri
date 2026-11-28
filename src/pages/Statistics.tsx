@@ -55,6 +55,7 @@ import TrendChart from '@/components/TrendChart';
 import QueryErrorAlert from '@/components/QueryErrorAlert';
 import { useCsvExport } from '@/hooks/useCsvExport';
 import { formatCents } from '@/utils/money';
+import { queryKeys } from '@/utils/queryKeys';
 
 const { RangePicker } = DatePicker;
 
@@ -72,14 +73,14 @@ export default function StatisticsPage() {
   const endDate = range[1].format('YYYY-MM-DD');
 
   const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
-    queryKey: ['statistics', startDate, endDate],
+    queryKey: queryKeys.statistics.range(startDate, endDate),
     queryFn: () => getStatistics(startDate, endDate),
     staleTime: 2 * 60 * 1000,
   });
 
   // 医师开方量：按开方人聚合（与上方统计共用日期区间）
   const { data: doctorStats, isLoading: doctorStatsLoading } = useQuery({
-    queryKey: ['doctor-stats', startDate, endDate],
+    queryKey: queryKeys.doctorStats.range(startDate, endDate),
     queryFn: () => getDoctorStats(startDate, endDate),
     staleTime: 2 * 60 * 1000,
   });
