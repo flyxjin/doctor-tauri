@@ -2,6 +2,40 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/) 规范。
 
+## [1.19.0] - 2026-11-28 — 命令薄壳化 + 模拟测试清零 + 三处交互缺陷修复
+
+### 修复（用户可见）
+
+- **侧栏菜单接入未保存拦截**（P1）— 原侧栏 `<Link>` 直连导航不经过脏检查，
+  开方途中点击任意菜单项会**静默丢失**已录入处方（拦截此前只覆盖 Ctrl+1~9）。
+  现抽出 `navigateWithGuard` 统一入口，侧栏点击与快捷键共用同一确认弹窗。
+- **收款后患者消费统计漏失效**（P2）— 开方页收款弹窗原手写失效清单缺
+  `['patient-statistics']`，收款后患者抽屉的消费统计显示旧数；改为统一走
+  `invalidatePaymentData`（与 History 页同源）。
+- **开方页库存兜底加载必报错**（P2）— `fetchQuery` 缺 `queryFn`（react-query v5
+  直接抛 Missing queryFn），复制处方后库存未加载时提交会误报"加载失败"；
+  补齐 `queryFn` 与 `staleTime` 后兜底路径真正可用。
+
+### 变更（测试架构，无用户可见行为变化）
+
+- **8 个高风险命令薄壳化** — `update_stock` / `adjust_stock` / `list_inventory_history` /
+  `list_operation_logs` / `list_expiring_batches` / `get_dashboard_data` /
+  `batch_import_medicines` / `list_prescriptions` 拆出 `*_impl(&Connection)` 可测核心，
+  命令壳只保留参数解包 + `state.lock()`（Tauri 测试无法构造 `State`，impl 即测试接缝；
+  与既有 `create_prescription_impl` / `record_payment_impl` 同模式，IPC 形态不变）。
+- **模拟测试清零** — tests.rs 18 处"复写 SQL 模拟"全部改为**直调真身 impl**。
+  其中 2 处模拟 SQL 已与生产漂移（低库存聚合的分组键不一致、效期窗口缺
+  `'localtime'`），转换后顺带修正；效期测试 fixture 改为相对当天日期，不再随时间腐烂。
+  `update_stock` 的 FEFO 出库路径首次获得端到端真身覆盖。
+- 清理测试遗留的 `Arc` 占位与注释；文档同步（ARCHITECTURE 测试地图与代码约定、
+  ROADMAP 技术债清单）。其余命令薄壳化按域后续推进。
+
+### 验证
+
+- `cargo test`：113 passed；`cargo clippy -D warnings`：0 警告；`cargo fmt --check`：通过；
+- `npx tsc --noEmit`：0 error；`npx eslint src`：0 error；
+- `npx vitest run`：11 个文件 98 passed；`vite build`：通过。
+
 ## [1.18.0] - 2026-11-20 — 金额全面改为整数分存储与传输（迁移 018）
 
 ### 变更（数据层）

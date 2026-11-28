@@ -135,7 +135,7 @@
 
 | 层 | 位置 | 覆盖 |
 |----|------|------|
-| 后端 | `commands/tests.rs` | FEFO 顺序/跨批回扣/双重回扣回归/删除回退/导入规则/求和校验/URL 白名单/日期校验/本地业务日期/收款校验与作废冲正/复诊提醒口径/CSV 注入/还原强制校验（缺清单/缺校验值/不匹配/明文与加密往返）/迁移注册防漏 |
+| 后端 | `commands/tests.rs` | FEFO 顺序/跨批回扣/双重回扣回归/删除回退/导入规则/求和校验/URL 白名单/日期校验/本地业务日期/收款校验与作废冲正/复诊提醒口径/CSV 注入/还原强制校验（缺清单/缺校验值/不匹配/明文与加密往返）/迁移注册防漏。测试全部**直接调用 `*_impl(&Connection)` 真身**（v1.19.0 起，不再复写 SQL 模拟；高风险域 update_stock/adjust_stock/list_* /get_dashboard_data/batch_import/list_prescriptions 已薄壳化） |
 | 后端 | `security.rs` | PIN 哈希往返与规则、锁定状态机、恢复码流程、setup 防绕过、DPAPI 加解密与篡改 |
 | 后端 | `backup.rs` / `db.rs` | 备份往返（含加密）、保留策略 / 迁移幂等、外键、还原替换 |
 | 后端 | `updater.rs` / `compatibility.rs` | 版本比较与 SHA256 解析 / 十八反十九畏矩阵 |
@@ -146,6 +146,7 @@
 ## 5. 代码约定
 
 - 后端错误信息一律中文返回前端；SQL 全参数化；Tauri 命令保持扁平参数（即 IPC 契约，不聚合结构体）；
+- 高风险/多行命令拆**薄壳 + `*_impl(&Connection)`**：命令壳只做参数解包与 `state.lock()`，函数体进 impl 供单元测试直调（Tauri 测试无法构造 `State`）。新增命令一律沿用（v1.19.0 起 tests.rs 已全部直调真身，勿再复写 SQL 模拟）；
 - 前端组件颜色必须用 CSS 变量（`--text-color` 等），深色模式下硬编码 hex 会不可见；
 - 版本号 SSOT 是 `package.json`，改后跑 `npm run version:sync`；
 - 提交信息用中文 conventional 风格（feat/fix/chore/docs + 中文摘要）。
@@ -160,4 +161,4 @@
 
 ---
 
-*最后更新：2026-11-20（对应 V1.18.0，后端 113 + 前端 98 测试）*
+*最后更新：2026-11-28（对应 V1.19.0，后端 113 + 前端 98 测试）*

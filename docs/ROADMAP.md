@@ -5,7 +5,7 @@
 
 ---
 
-## 当前状态（v1.13.0 @ 2026-10-27）
+## 当前状态（v1.19.0 @ 2026-11-28）
 
 ### 已完成
 
@@ -157,6 +157,16 @@
 - ✅ **金额 f64 → 整数分**（v1.18.0）— 迁移 018 重建 6 张表 8 个金额列为 INTEGER 分
   （`ROUND(x * 100)`，`inventory_history` 保留 NULL 语义）；Rust/前端类型、IPC、统计与
   打印全链路改为 `*_cents`；只在边界做元↔分转换，迁移前自动备份、失败保留
+- ✅ **命令薄壳化（高风险域）+ 模拟测试清零**（v1.19.0）— update_stock / adjust_stock /
+  list_inventory_history / list_operation_logs / list_expiring_batches / get_dashboard_data /
+  batch_import_medicines / list_prescriptions 拆出 `*_impl(&Connection)` 可测核心（薄壳只留
+  参数解包 + state.lock()）；tests.rs 18 处"复写 SQL 模拟"全部改为直调真身——其中 2 处
+  模拟 SQL 已与生产漂移（低库存聚合分组键、效期窗口缺 'localtime'），转换后顺带修正，
+  update_stock 的 FEFO 出库路径首次获得端到端真身覆盖。前端顺带修复：侧栏菜单接入
+  未保存拦截（与 Ctrl+1~9 共用 navigateWithGuard，原 `<Link>` 直连会静默丢处方）；
+  开方页收款失效统一走 invalidatePaymentData（修复漏失效患者消费统计）；
+  开方页库存兜底 fetchQuery 补 queryFn（原兜底路径必抛 Missing queryFn）。
+  其余命令薄壳化继续按域推进（medicine/patient/settings 等低风险读命令随后续轮次补齐）
 
 ### 挂起项（按既定结论延后，勿遗忘）
 
