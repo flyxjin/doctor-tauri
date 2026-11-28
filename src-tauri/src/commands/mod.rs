@@ -19,7 +19,7 @@
 // [导入]   import_export.rs     批量导入 / CSV 导出 / 模板下载 / 下载保存
 // [日志]   logs.rs              操作日志查询
 // [备份]   backup.rs            备份/还原/删除命令（核心在 crate::backup，加密在 crate::security）
-// [测试]   tests.rs             跨域集成式单测（原文搬移，未改断言）
+// [测试]   tests.rs             跨域集成式单测（v1.19.0 起直接调用 *_impl 真身，不再复写 SQL 模拟）
 // ============================================================
 
 use crate::compatibility;

@@ -14,6 +14,17 @@ pub fn list_prescriptions(
     state: State<'_, DbState>,
 ) -> Result<Vec<PrescriptionWithItems>, String> {
     let conn = state.lock()?;
+    list_prescriptions_impl(&conn, keyword, start_date, end_date, limit)
+}
+
+/// list_prescriptions 的可测核心，供单元测试直接调用
+pub(crate) fn list_prescriptions_impl(
+    conn: &Connection,
+    keyword: Option<String>,
+    start_date: Option<String>,
+    end_date: Option<String>,
+    limit: Option<i64>,
+) -> Result<Vec<PrescriptionWithItems>, String> {
     let limit = limit.unwrap_or(100).clamp(1, 1000);
 
     let mut sql = String::from(
@@ -576,7 +587,10 @@ pub(crate) fn delete_prescription_impl(conn: &Connection, id: i64) -> Result<(),
     tx.execute("DELETE FROM prescriptions WHERE id=?1", params![id])
         .map_err(|e| format!("删除处方失败: {e}"))?;
     let paid_note = match paid_amount_cents {
-        Some(a) => format!("，已同时作废收款 ¥{}（如已收现金请线下退款）", format_cents(a)),
+        Some(a) => format!(
+            "，已同时作废收款 ¥{}（如已收现金请线下退款）",
+            format_cents(a)
+        ),
         None => String::new(),
     };
     log_operation(

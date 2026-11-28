@@ -72,10 +72,36 @@ pub fn update_stock(
     expiry_date: Option<String>,
     state: State<'_, DbState>,
 ) -> Result<(), String> {
+    let conn = state.lock()?;
+    update_stock_impl(
+        &conn,
+        medicine_id,
+        change,
+        is_in,
+        operator,
+        notes,
+        batch_no,
+        production_date,
+        expiry_date,
+    )
+}
+
+/// update_stock 的可测核心（同上事务语义），供单元测试直接调用
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn update_stock_impl(
+    conn: &Connection,
+    medicine_id: i64,
+    change: f64,
+    is_in: bool,
+    operator: Option<String>,
+    notes: Option<String>,
+    batch_no: Option<String>,
+    production_date: Option<String>,
+    expiry_date: Option<String>,
+) -> Result<(), String> {
     if change <= 0.0 {
         return Err("变更数量必须大于 0".to_string());
     }
-    let conn = state.lock()?;
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
 
     let medicine_name: String = tx
@@ -290,6 +316,25 @@ pub fn list_inventory_history(
     state: State<'_, DbState>,
 ) -> Result<Vec<InventoryHistory>, String> {
     let conn = state.lock()?;
+    list_inventory_history_impl(
+        &conn,
+        medicine_id,
+        history_type,
+        start_date,
+        end_date,
+        limit,
+    )
+}
+
+/// list_inventory_history 的可测核心，供单元测试直接调用
+pub(crate) fn list_inventory_history_impl(
+    conn: &Connection,
+    medicine_id: Option<i64>,
+    history_type: Option<String>,
+    start_date: Option<String>,
+    end_date: Option<String>,
+    limit: Option<i64>,
+) -> Result<Vec<InventoryHistory>, String> {
     let limit = limit.unwrap_or(200).clamp(1, 2000);
 
     let mut sql = String::from(
@@ -361,13 +406,30 @@ pub fn adjust_stock(
     notes: Option<String>,
     state: State<'_, DbState>,
 ) -> Result<(), String> {
+    let conn = state.lock()?;
+    adjust_stock_impl(&conn, inventory_id, target_quantity, operator, notes)
+}
+
+/// adjust_stock 的可测核心（同上事务语义），供单元测试直接调用
+pub(crate) fn adjust_stock_impl(
+    conn: &Connection,
+    inventory_id: i64,
+    target_quantity: f64,
+    operator: Option<String>,
+    notes: Option<String>,
+) -> Result<(), String> {
     if target_quantity < 0.0 {
         return Err("目标库存不能为负数".to_string());
     }
-    let conn = state.lock()?;
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
 
-    let (medicine_id, medicine_name, old_qty, price_cents, unit): (i64, String, f64, Cents, String) = tx
+    let (medicine_id, medicine_name, old_qty, price_cents, unit): (
+        i64,
+        String,
+        f64,
+        Cents,
+        String,
+    ) = tx
         .query_row(
             "SELECT i.medicine_id, m.name, i.quantity, i.price_cents, i.unit
              FROM inventory i JOIN medicines m ON i.medicine_id=m.id
@@ -550,6 +612,14 @@ pub fn list_expiring_batches(
     state: State<'_, DbState>,
 ) -> Result<Vec<ExpiringBatch>, String> {
     let conn = state.lock()?;
+    list_expiring_batches_impl(&conn, days)
+}
+
+/// list_expiring_batches 的可测核心，供单元测试直接调用
+pub(crate) fn list_expiring_batches_impl(
+    conn: &Connection,
+    days: Option<i64>,
+) -> Result<Vec<ExpiringBatch>, String> {
     let days = days.unwrap_or(30).clamp(1, 365);
 
     let mut stmt = conn

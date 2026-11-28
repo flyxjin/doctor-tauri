@@ -48,22 +48,21 @@ pub(crate) fn parse_yuan_to_cents(s: &Option<String>) -> Result<Cents, String> {
     let yuan: i64 = if int_part.is_empty() {
         0
     } else {
-        int_part
-            .parse()
-            .map_err(|_| format!("金额过大: '{raw}'"))?
+        int_part.parse().map_err(|_| format!("金额过大: '{raw}'"))?
     };
     let frac_cents: i64 = match frac_part.len() {
         0 => 0,
-        1 => frac_part
-            .parse::<i64>()
-            .map_err(|_| format!("无法解析金额: '{raw}'"))?
-            * 10,
+        1 => {
+            frac_part
+                .parse::<i64>()
+                .map_err(|_| format!("无法解析金额: '{raw}'"))?
+                * 10
+        }
         _ => frac_part
             .parse::<i64>()
             .map_err(|_| format!("无法解析金额: '{raw}'"))?,
     };
-    yuan
-        .checked_mul(100)
+    yuan.checked_mul(100)
         .and_then(|c| c.checked_add(frac_cents))
         .ok_or_else(|| format!("金额过大: '{raw}'"))
 }
@@ -74,10 +73,18 @@ pub fn batch_import_medicines(
     records: Vec<MedicineImportRecord>,
     state: State<'_, DbState>,
 ) -> Result<BatchImportResult, String> {
+    let conn = state.lock()?;
+    batch_import_medicines_impl(&conn, records)
+}
+
+/// batch_import_medicines 的可测核心（同上事务语义），供单元测试直接调用
+pub(crate) fn batch_import_medicines_impl(
+    conn: &Connection,
+    records: Vec<MedicineImportRecord>,
+) -> Result<BatchImportResult, String> {
     if records.is_empty() {
         return Err("导入数据不能为空".to_string());
     }
-    let conn = state.lock()?;
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
 
     let mut inserted: u32 = 0;

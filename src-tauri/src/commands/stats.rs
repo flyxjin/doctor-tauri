@@ -8,7 +8,11 @@ use super::*;
 #[tauri::command]
 pub fn get_dashboard_data(state: State<'_, DbState>) -> Result<DashboardData, String> {
     let conn = state.lock()?;
+    get_dashboard_data_impl(&conn)
+}
 
+/// get_dashboard_data 的可测核心，供单元测试直接调用
+pub(crate) fn get_dashboard_data_impl(conn: &Connection) -> Result<DashboardData, String> {
     let medicine_count: i64 = conn
         .query_row("SELECT COUNT(*) FROM medicines", (), |row| row.get(0))
         .map_err(|e| e.to_string())?;
@@ -94,8 +98,10 @@ pub fn get_dashboard_data(state: State<'_, DbState>) -> Result<DashboardData, St
              WHERE date(created_at) = date('now', 'localtime')",
             )
             .map_err(|e| e.to_string())?;
-        stmt.query_row((), |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Cents>(1)?)))
-            .map_err(|e| e.to_string())?
+        stmt.query_row((), |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, Cents>(1)?))
+        })
+        .map_err(|e| e.to_string())?
     };
 
     // 近 7 天每日营收与处方数趋势（供前端趋势图使用；分组日期同为本地口径）
@@ -126,7 +132,7 @@ pub fn get_dashboard_data(state: State<'_, DbState>) -> Result<DashboardData, St
     // 今日应复诊（含逾期）：按患者**最新一张处方**的 follow_up_days 口径——
     // 患者复诊后若新方未设提醒（或设了新天数），旧提醒自然被替换/清除，无需手动"标记完成"。
     // created_at 为本地业务日期，due_date = date(created_at, '+N day') 全程本地口径。
-    let follow_ups = fetch_follow_ups(&conn)?;
+    let follow_ups = fetch_follow_ups(conn)?;
 
     Ok(DashboardData {
         medicine_count,

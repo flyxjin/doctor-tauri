@@ -649,7 +649,11 @@ mod tests {
             ("payments", "amount"),
             ("prescription_item_batches", "price"),
         ] {
-            assert_eq!(column_type(table, column), None, "{table}.{column} 应已移除");
+            assert_eq!(
+                column_type(table, column),
+                None,
+                "{table}.{column} 应已移除"
+            );
         }
 
         // ---------- 4) 逐行金额：ROUND(x*100)，NULL 保持 NULL ----------
@@ -663,9 +667,11 @@ mod tests {
         assert_eq!(inv, vec![1234, 7]);
 
         let total: i64 = conn
-            .query_row("SELECT total_amount_cents FROM prescriptions WHERE id = 90001", [], |r| {
-                r.get(0)
-            })
+            .query_row(
+                "SELECT total_amount_cents FROM prescriptions WHERE id = 90001",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(total, 199_999);
 
@@ -697,9 +703,11 @@ mod tests {
         assert_eq!(null_row, (None, None), "NULL 金额不得被 COALESCE 成 0");
 
         let paid: i64 = conn
-            .query_row("SELECT amount_cents FROM payments WHERE id = 90001", [], |r| {
-                r.get(0)
-            })
+            .query_row(
+                "SELECT amount_cents FROM payments WHERE id = 90001",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(paid, 199_900);
 
@@ -720,15 +728,19 @@ mod tests {
             .unwrap();
         assert_eq!(qty, 100.0);
         let follow_up: Option<i64> = conn
-            .query_row("SELECT follow_up_days FROM prescriptions WHERE id = 90001", [], |r| {
-                r.get(0)
-            })
+            .query_row(
+                "SELECT follow_up_days FROM prescriptions WHERE id = 90001",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(follow_up, None);
         let dosage: i64 = conn
-            .query_row("SELECT dosage_count FROM prescriptions WHERE id = 90001", [], |r| {
-                r.get(0)
-            })
+            .query_row(
+                "SELECT dosage_count FROM prescriptions WHERE id = 90001",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(dosage, 1);
 
@@ -752,10 +764,14 @@ mod tests {
 
         // ---------- 6) 外键：检查通过、约束仍生效 ----------
         let violations: i64 = conn
-            .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| r.get(0))
+            .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| {
+                r.get(0)
+            })
             .unwrap();
         assert_eq!(violations, 0, "迁移后不应存在孤立外键引用");
-        let fk_on: i64 = conn.query_row("PRAGMA foreign_keys", [], |r| r.get(0)).unwrap();
+        let fk_on: i64 = conn
+            .query_row("PRAGMA foreign_keys", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(fk_on, 1, "迁移结束后外键必须恢复为 ON");
 
         // FK 定义在重建后仍然有效：合法引用可插入，非法引用被拒绝

@@ -102,7 +102,11 @@ pub(crate) fn record_payment_impl(
             "收款: 患者 {patient} 处方#{prescription_id}（应收 ¥{}）实收 ¥{} [{method}]{}",
             format_cents(receivable_cents),
             format_cents(amount_cents),
-            if op.is_empty() { String::new() } else { format!(" 操作人 {op}") }
+            if op.is_empty() {
+                String::new()
+            } else {
+                format!(" 操作人 {op}")
+            }
         ),
     )?;
     tx.commit().map_err(|e| e.to_string())?;

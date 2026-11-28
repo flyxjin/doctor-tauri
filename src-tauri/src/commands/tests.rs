@@ -54,8 +54,14 @@ fn test_parse_yuan_to_cents_strict() {
     assert_eq!(parse_yuan_to_cents(&Some("  ".to_string())).unwrap(), 0);
     // 整数元 / 一位小数 / 两位小数
     assert_eq!(parse_yuan_to_cents(&Some("85".to_string())).unwrap(), 8500);
-    assert_eq!(parse_yuan_to_cents(&Some("12.3".to_string())).unwrap(), 1230);
-    assert_eq!(parse_yuan_to_cents(&Some("12.34".to_string())).unwrap(), 1234);
+    assert_eq!(
+        parse_yuan_to_cents(&Some("12.3".to_string())).unwrap(),
+        1230
+    );
+    assert_eq!(
+        parse_yuan_to_cents(&Some("12.34".to_string())).unwrap(),
+        1234
+    );
     assert_eq!(parse_yuan_to_cents(&Some("+0.05".to_string())).unwrap(), 5);
     // 非法值必须报错，而不是静默归零
     assert!(parse_yuan_to_cents(&Some("12.345".to_string())).is_err());
@@ -128,9 +134,8 @@ fn test_medicine_import_record_serde_with_defaults() {
 
 use crate::db::DbState;
 use std::path::Path;
-use std::sync::Arc;
 
-/// 构建测试用 DbState（内存数据库 + 全部迁移），并用 Arc 包裹以模拟 State
+/// 构建测试用 DbState（内存数据库 + 全部迁移），命令核心经 `*_impl(&Connection)` 直接可测
 fn setup_db() -> DbState {
     let db = DbState::new(Path::new(":memory:")).expect("打开内存数据库失败");
     db.run_migrations().expect("执行迁移失败");
@@ -176,74 +181,141 @@ fn insert_test_batch(
     conn.last_insert_rowid()
 }
 
+/// 构造单明细处方入参（金额由服务端重算，入参仅作展示兜底）
+fn prescription_input(
+    patient: &str,
+    medicine_id: i64,
+    medicine_name: &str,
+    quantity: f64,
+    price_cents: Cents,
+) -> CreatePrescriptionInput {
+    CreatePrescriptionInput {
+        prescription: Prescription {
+            id: None,
+            patient_id: None,
+            patient_name: patient.to_string(),
+            patient_age: None,
+            patient_gender: "男".to_string(),
+            diagnosis: "测试".to_string(),
+            dosage_count: 1,
+            usage_method: String::new(),
+            follow_up_days: None,
+            total_amount_cents: 0,
+            created_by: "测试医生".to_string(),
+            created_at: None,
+        },
+        items: vec![PrescriptionItem {
+            id: None,
+            prescription_id: None,
+            medicine_id,
+            medicine_name: medicine_name.to_string(),
+            quantity,
+            unit: "g".to_string(),
+            price_cents,
+            amount_cents: (quantity * price_cents as f64).round() as Cents,
+            batch_id: None,
+        }],
+    }
+}
+
+/// 构造一条批量导入记录（仅 name/quantity/price/unit 有值，其余留空）
+fn import_record(
+    name: &str,
+    quantity: Option<&str>,
+    price: Option<&str>,
+    unit: &str,
+) -> MedicineImportRecord {
+    MedicineImportRecord {
+        name: name.to_string(),
+        alias: String::new(),
+        category: String::new(),
+        nature: String::new(),
+        taste: String::new(),
+        meridian: String::new(),
+        efficacy: String::new(),
+        indications: String::new(),
+        usage: String::new(),
+        dosage: String::new(),
+        contraindication: String::new(),
+        notes: String::new(),
+        quantity: quantity.map(|s| s.to_string()),
+        unit: unit.to_string(),
+        price: price.map(|s| s.to_string()),
+        min_stock: None,
+    }
+}
+
 #[test]
 fn test_update_stock_in_creates_inventory_if_absent() {
-    // 入库时若库存记录不存在，应自动创建
+    // 入库时若库存记录不存在，应自动创建批次并写入变更历史（调用真实 impl）
     let db = setup_db();
     let conn = db.lock().unwrap();
     let mid = insert_test_medicine(&conn, "入库测试药材");
 
-    // 入库 100
-    let pid = insert_test_medicine(&conn, "占位"); // 仅为避免 warning
-    let _ = pid;
-    // 模拟 update_stock 的内部逻辑（无法直接调用 command 因需 State）
-    let tx = conn.unchecked_transaction().unwrap();
-    tx.execute(
-            "INSERT INTO inventory (medicine_id, quantity, unit, price_cents, min_stock) VALUES (?1, 0, 'g', 0, 0)",
-            params![mid],
-        )
-        .unwrap();
-    tx.execute(
-        "UPDATE inventory SET quantity = quantity + ?1 WHERE medicine_id=?2",
-        params![100.0, mid],
-    )
-    .unwrap();
-    tx.commit().unwrap();
+    // 入库 100（不指定批次号 → 自动生成批次）
+    update_stock_impl(&conn, mid, 100.0, true, None, None, None, None, None).unwrap();
 
     assert_eq!(get_quantity(&conn, mid), 100.0);
+    let cnt: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM inventory WHERE medicine_id=?1",
+            params![mid],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(cnt, 1, "入库应自动创建恰好 1 个批次");
+    let hist: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM inventory_history WHERE medicine_id=?1 AND type='入库'",
+            params![mid],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(hist, 1, "入库应写 1 条变更历史");
 }
 
 #[test]
 fn test_update_stock_out_decrements_quantity() {
-    // 出库应正确扣减库存
+    // 出库应按 FEFO 正确扣减库存
     let db = setup_db();
     let conn = db.lock().unwrap();
     let mid = insert_test_medicine(&conn, "出库测试药材");
-    // 先入库 200
-    conn.execute(
-            "INSERT INTO inventory (medicine_id, quantity, unit, price_cents, min_stock) VALUES (?1, 200, 'g', 5000, 10)",
+    insert_test_batch(&conn, mid, "B1", None, 200.0, 5000);
+
+    // 出库 80
+    update_stock_impl(&conn, mid, 80.0, false, None, None, None, None, None).unwrap();
+    assert_eq!(get_quantity(&conn, mid), 120.0);
+    let hist: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM inventory_history WHERE medicine_id=?1 AND type='出库'",
             params![mid],
+            |row| row.get(0),
         )
         .unwrap();
-    // 出库 80
-    conn.execute(
-        "UPDATE inventory SET quantity = quantity - ?1 WHERE medicine_id=?2 AND quantity >= ?1",
-        params![80.0, mid],
-    )
-    .unwrap();
-    assert_eq!(get_quantity(&conn, mid), 120.0);
+    assert_eq!(hist, 1, "出库应写 1 条变更历史");
 }
 
 #[test]
 fn test_update_stock_rejects_negative() {
-    // 库存不足时应阻止出库（affected rows = 0）
+    // 库存不足时应拒绝出库且不做部分扣减（缺口报错、流水不写、库存不变）
     let db = setup_db();
     let conn = db.lock().unwrap();
     let mid = insert_test_medicine(&conn, "负库存测试药材");
-    conn.execute(
-            "INSERT INTO inventory (medicine_id, quantity, unit, price_cents, min_stock) VALUES (?1, 50, 'g', 1000, 5)",
-            params![mid],
-        )
-        .unwrap();
-    // 尝试出库 100（超过库存 50），WHERE quantity >= 100 不满足
-    let affected = conn
-        .execute(
-            "UPDATE inventory SET quantity = quantity - ?1 WHERE medicine_id=?2 AND quantity >= ?1",
-            params![100.0, mid],
-        )
-        .unwrap();
-    assert_eq!(affected, 0, "库存不足时不应更新");
+    insert_test_batch(&conn, mid, "B1", None, 50.0, 1000);
+
+    // 尝试出库 100（超过库存 50）
+    let err = update_stock_impl(&conn, mid, 100.0, false, None, None, None, None, None)
+        .expect_err("库存不足应报错");
+    assert!(err.contains("库存不足"), "错误应说明缺口: {err}");
     assert_eq!(get_quantity(&conn, mid), 50.0, "库存应保持不变");
+    let hist: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM inventory_history WHERE medicine_id=?1",
+            params![mid],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(hist, 0, "不足不做部分扣减，不应写流水");
 }
 
 #[test]
@@ -280,7 +352,7 @@ fn test_delete_medicine_rejected_when_history_exists() {
 
 #[test]
 fn test_create_prescription_transaction_deducts_stock() {
-    // 创建处方应原子扣减库存（模拟 create_prescription 的库存扣减逻辑）
+    // 创建处方应原子扣减库存（调用真实 impl）
     let db = setup_db();
     let conn = db.lock().unwrap();
     let mid = insert_test_medicine(&conn, "处方测试药材");
@@ -290,22 +362,17 @@ fn test_create_prescription_transaction_deducts_stock() {
         )
         .unwrap();
 
-    // 模拟 create_prescription 的原子扣减
-    let tx = conn.unchecked_transaction().unwrap();
-    let affected = tx
-            .execute(
-                "UPDATE inventory SET quantity = quantity - ?1, updated_at=CURRENT_TIMESTAMP WHERE medicine_id=?2 AND quantity >= ?1",
-                params![30.0, mid],
-            )
-            .unwrap();
-    assert_eq!(affected, 1, "库存充足时应成功扣减");
-    tx.commit().unwrap();
+    create_prescription_impl(
+        &conn,
+        prescription_input("处方测试患者", mid, "处方测试药材", 30.0, 2000),
+    )
+    .unwrap();
     assert_eq!(get_quantity(&conn, mid), 70.0);
 }
 
 #[test]
 fn test_create_prescription_insufficient_stock_aborts() {
-    // 库存不足时扣减失败，事务回滚，库存不变
+    // 库存不足时创建处方报错回滚：不建处方、不写明细、不扣库存
     let db = setup_db();
     let conn = db.lock().unwrap();
     let mid = insert_test_medicine(&conn, "不足库存处方测试");
@@ -315,16 +382,16 @@ fn test_create_prescription_insufficient_stock_aborts() {
         )
         .unwrap();
 
-    let tx = conn.unchecked_transaction().unwrap();
-    let affected = tx
-            .execute(
-                "UPDATE inventory SET quantity = quantity - ?1, updated_at=CURRENT_TIMESTAMP WHERE medicine_id=?2 AND quantity >= ?1",
-                params![50.0, mid],
-            )
-            .unwrap();
-    assert_eq!(affected, 0, "库存不足时不应扣减");
-    // 模拟 create_prescription 的错误返回 + 事务自动回滚
-    drop(tx); // Drop 时不 commit 即回滚
+    let err = create_prescription_impl(
+        &conn,
+        prescription_input("不足患者", mid, "不足库存处方测试", 50.0, 2000),
+    )
+    .expect_err("库存不足应报错");
+    assert!(err.contains("库存不足"), "错误应说明缺口: {err}");
+    let cnt: i64 = conn
+        .query_row("SELECT COUNT(*) FROM prescriptions", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(cnt, 0, "事务回滚后不应留下处方头");
     assert_eq!(get_quantity(&conn, mid), 10.0, "回滚后库存应不变");
 }
 
@@ -481,7 +548,10 @@ fn test_create_prescription_dosage_count_scales_total_and_deduction() {
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .unwrap();
-        assert_eq!(total, 70000, "总金额应为 5g × 20元/g × 7帖 = 700 元 = 70000 分");
+        assert_eq!(
+            total, 70000,
+            "总金额应为 5g × 20元/g × 7帖 = 700 元 = 70000 分"
+        );
         assert_eq!(dosage, 7);
         assert_eq!(usage, "水煎服，每日一剂");
         assert_eq!(get_quantity(&conn, mid), 65.0, "库存应扣减 5g × 7帖 = 35g");
@@ -599,22 +669,17 @@ fn test_list_prescriptions_batch_query_no_n1() {
             .unwrap();
     }
 
-    // 模拟批量查询：一次 IN 查询所有明细
-    let ids: Vec<i64> = (1..=5).collect();
-    let placeholders = ids.iter().map(|_| "?").collect::<Vec<_>>().join(", ");
-    let sql = format!(
-        "SELECT prescription_id FROM prescription_items WHERE prescription_id IN ({placeholders})"
-    );
-    let id_params: Vec<SqlValue> = ids.iter().map(|id| SqlValue::Integer(*id)).collect();
-    let mut stmt = conn.prepare(&sql).unwrap();
-    let rows = stmt
-        .query_map(params_from_iter(id_params.iter()), |row| {
-            row.get::<_, i64>(0)
-        })
-        .unwrap();
-    let collected: Vec<i64> = rows.map(|r| r.unwrap()).collect();
-    // 5 个处方各 1 条明细，共 5 条
-    assert_eq!(collected.len(), 5);
+    // 调用真实 impl：一次 IN 查询装配全部处方与明细
+    let list = list_prescriptions_impl(&conn, None, None, None, None).unwrap();
+    assert_eq!(list.len(), 5, "应返回全部 5 个处方");
+    for p in &list {
+        assert_eq!(
+            p.items.len(),
+            1,
+            "每个处方应恰好装配 1 条明细（IN 批量查询）"
+        );
+        assert_eq!(p.items[0].medicine_id, mid);
+    }
 }
 
 // ---------- 库存变更历史查询测试 ----------
@@ -647,28 +712,10 @@ fn test_list_inventory_history_filter_by_medicine() {
     insert_history(&conn, mid1, "历史药材A", "出库", 30.0, 1000);
     insert_history(&conn, mid2, "历史药材B", "入库", 50.0, 2000);
 
-    // 模拟 list_inventory_history 的 medicine_id 筛选
-    let mut sql = String::from(
-            "SELECT id, medicine_id, medicine_name, type, quantity, price_cents, total_amount_cents, operator, notes, created_at FROM inventory_history WHERE 1=1",
-        );
-    let mut pv: Vec<SqlValue> = Vec::new();
-    sql.push_str(" AND medicine_id = ?");
-    pv.push(SqlValue::Integer(mid1));
-    sql.push_str(" ORDER BY id DESC");
-    let mut stmt = conn.prepare(&sql).unwrap();
-    let rows = stmt
-        .query_map(params_from_iter(pv.iter()), |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, i64>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
-            ))
-        })
-        .unwrap();
-    let results: Vec<(i64, i64, String, String)> = rows.map(|r| r.unwrap()).collect();
+    // 调用真实 impl 的 medicine_id 筛选
+    let results = list_inventory_history_impl(&conn, Some(mid1), None, None, None, None).unwrap();
     assert_eq!(results.len(), 2, "药材A 应有 2 条历史");
-    assert!(results.iter().all(|r| r.1 == mid1));
+    assert!(results.iter().all(|r| r.medicine_id == mid1));
 }
 
 #[test]
@@ -681,20 +728,12 @@ fn test_list_inventory_history_filter_by_type() {
     insert_history(&conn, mid, "类型筛选药材", "出库", 30.0, 1000);
     insert_history(&conn, mid, "类型筛选药材", "入库", 50.0, 1000);
 
-    // 模拟 list_inventory_history 的 type 筛选
-    let sql = String::from(
-            "SELECT id, type FROM inventory_history WHERE 1=1 AND medicine_id = ? AND type = ? ORDER BY id DESC",
-        );
-    let pv: Vec<SqlValue> = vec![SqlValue::Integer(mid), SqlValue::Text("入库".to_string())];
-    let mut stmt = conn.prepare(&sql).unwrap();
-    let rows = stmt
-        .query_map(params_from_iter(pv.iter()), |row| {
-            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
-        })
-        .unwrap();
-    let results: Vec<(i64, String)> = rows.map(|r| r.unwrap()).collect();
+    // 调用真实 impl 的 type 筛选
+    let results =
+        list_inventory_history_impl(&conn, Some(mid), Some("入库".to_string()), None, None, None)
+            .unwrap();
     assert_eq!(results.len(), 2, "应有 2 条入库记录");
-    assert!(results.iter().all(|r| r.1 == "入库"));
+    assert!(results.iter().all(|r| r.history_type == "入库"));
 }
 
 // ---------- 操作日志查询测试 ----------
@@ -719,26 +758,12 @@ fn test_list_operation_logs_filter_by_type() {
     insert_log(&conn, "DELETE", "medicine", 2, "删除药材: 甘草");
     insert_log(&conn, "CREATE", "patient", 1, "创建患者: 张三");
 
-    // 模拟 list_operation_logs 的 operation_type 筛选
-    let sql = String::from(
-            "SELECT id, operation_type, target_type, target_id, details FROM operation_logs WHERE 1=1 AND operation_type = ? ORDER BY id DESC",
-        );
-    let pv: Vec<SqlValue> = vec![SqlValue::Text("CREATE".to_string())];
-    let mut stmt = conn.prepare(&sql).unwrap();
-    let rows = stmt
-        .query_map(params_from_iter(pv.iter()), |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, i64>(3)?,
-                row.get::<_, String>(4)?,
-            ))
-        })
-        .unwrap();
-    let results: Vec<(i64, String, String, i64, String)> = rows.map(|r| r.unwrap()).collect();
+    // 调用真实 impl 的 operation_type 筛选
+    let results =
+        list_operation_logs_impl(&conn, Some("CREATE".to_string()), None, None, None, None)
+            .unwrap();
     assert_eq!(results.len(), 2, "应有 2 条 CREATE 日志");
-    assert!(results.iter().all(|r| r.1 == "CREATE"));
+    assert!(results.iter().all(|r| r.operation_type == "CREATE"));
 }
 
 #[test]
@@ -750,16 +775,12 @@ fn test_list_operation_logs_filter_by_target_type() {
     insert_log(&conn, "CREATE", "patient", 1, "创建患者");
     insert_log(&conn, "UPDATE", "patient", 1, "更新患者");
 
-    let sql = "SELECT id, target_type FROM operation_logs WHERE target_type = ? ORDER BY id";
-    let mut stmt = conn.prepare(sql).unwrap();
-    let rows = stmt
-        .query_map(["patient"], |row| {
-            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
-        })
-        .unwrap();
-    let results: Vec<(i64, String)> = rows.map(|r| r.unwrap()).collect();
+    // 调用真实 impl 的 target_type 筛选
+    let results =
+        list_operation_logs_impl(&conn, None, Some("patient".to_string()), None, None, None)
+            .unwrap();
     assert_eq!(results.len(), 2, "应有 2 条 patient 日志");
-    assert!(results.iter().all(|r| r.1 == "patient"));
+    assert!(results.iter().all(|r| r.target_type == "patient"));
 }
 
 // ---------- batch_import N+1 优化验证测试 ----------
@@ -767,85 +788,60 @@ fn test_list_operation_logs_filter_by_target_type() {
 
 #[test]
 fn test_batch_import_pre_query_hashmap_pattern() {
-    // 模拟 batch_import 的批量预查逻辑：IN 查询 + HashMap 查找
+    // 批量导入调用真实 impl：2 条已存在走 UPDATE，1 条新建走 INSERT
     let db = setup_db();
     let conn = db.lock().unwrap();
     // 预置 2 味已存在药材
-    let id1 = insert_test_medicine(&conn, "已存在药材A");
-    let id2 = insert_test_medicine(&conn, "已存在药材B");
+    insert_test_medicine(&conn, "已存在药材A");
+    insert_test_medicine(&conn, "已存在药材B");
 
-    // 模拟导入记录：3 条（2 条已存在 + 1 条新建）
-    let names: Vec<String> = vec![
-        "已存在药材A".to_string(),
-        "已存在药材B".to_string(),
-        "新药材C".to_string(),
+    let records = vec![
+        import_record("已存在药材A", Some("10"), Some("50"), "g"),
+        import_record("已存在药材B", Some("20"), Some("60"), "g"),
+        import_record("新药材C", Some("30"), Some("70"), "g"),
     ];
+    let result = batch_import_medicines_impl(&conn, records).unwrap();
+    assert_eq!(result.inserted, 1, "仅新药材C 应新建");
+    assert_eq!(result.updated, 2, "已存在的 2 味应走更新");
+    assert!(result.errors.is_empty());
 
-    // 批量预查：IN + HashMap（与 batch_import_medicines 逻辑一致）
-    let placeholders = names.iter().map(|_| "?").collect::<Vec<_>>().join(", ");
-    let sql = format!("SELECT id, name FROM medicines WHERE name IN ({placeholders})");
-    let name_params: Vec<SqlValue> = names.iter().map(|n| SqlValue::Text(n.clone())).collect();
-    let mut existing_map: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
-    {
-        let mut stmt = conn.prepare(&sql).unwrap();
-        let rows = stmt
-            .query_map(params_from_iter(name_params.iter()), |row| {
-                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
-            })
-            .unwrap();
-        for r in rows {
-            let (id, name) = r.unwrap();
-            existing_map.insert(name, id);
-        }
-    }
-
-    // 验证：已存在的 2 味应被识别，新药材不在 HashMap 中
-    assert_eq!(existing_map.get("已存在药材A"), Some(&id1));
-    assert_eq!(existing_map.get("已存在药材B"), Some(&id2));
-    assert!(!existing_map.contains_key("新药材C"));
-
-    // 模拟新建后更新 HashMap（处理同批次重复名称）
-    let new_id = id2 + 1; // 模拟 last_insert_rowid
-    existing_map.insert("新药材C".to_string(), new_id);
-    assert_eq!(existing_map.get("新药材C"), Some(&new_id));
+    // 新药材建了 1 个初始批次并写流水；已存在药材各新增 1 个导入批次
+    let med_cnt: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM medicines WHERE name IN ('已存在药材A','已存在药材B','新药材C')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(med_cnt, 3, "不应重复建药材");
+    let new_batches: i64 = conn
+        .query_row("SELECT COUNT(*) FROM inventory i JOIN medicines m ON i.medicine_id=m.id WHERE m.name='新药材C'", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(new_batches, 1, "新药材应建初始库存批次");
 }
 
 #[test]
 fn test_batch_import_duplicate_name_in_same_batch_uses_update() {
-    // 同批次内重复名称：第一条 INSERT 后更新 HashMap，第二条应走 UPDATE
+    // 同批次内重复名称：第一条 INSERT 后同事务内预查命中，第二条应走 UPDATE
     let db = setup_db();
     let conn = db.lock().unwrap();
 
-    // 模拟两条同名记录导入
-    let names = ["重复药材".to_string(), "重复药材".to_string()];
-    let placeholders = names.iter().map(|_| "?").collect::<Vec<_>>().join(", ");
-    let sql = format!("SELECT id, name FROM medicines WHERE name IN ({placeholders})");
-    let name_params: Vec<SqlValue> = names.iter().map(|n| SqlValue::Text(n.clone())).collect();
-    let mut existing_map: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
-    {
-        let mut stmt = conn.prepare(&sql).unwrap();
-        let rows = stmt
-            .query_map(params_from_iter(name_params.iter()), |row| {
-                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
-            })
-            .unwrap();
-        for r in rows {
-            let (id, name) = r.unwrap();
-            existing_map.insert(name, id);
-        }
-    }
+    let records = vec![
+        import_record("重复药材", Some("10"), Some("50"), "g"),
+        import_record("重复药材", Some("20"), Some("60"), "g"),
+    ];
+    let result = batch_import_medicines_impl(&conn, records).unwrap();
+    assert_eq!(result.inserted, 1, "首条应判定为新建");
+    assert_eq!(result.updated, 1, "第二条应判定为更新");
 
-    // 第一条：existing_map 为空 → 模拟 INSERT + 更新 HashMap
-    assert!(!existing_map.contains_key("重复药材"), "首条应判定为新建");
-    let new_id = insert_test_medicine(&conn, "重复药材");
-    existing_map.insert("重复药材".to_string(), new_id);
-
-    // 第二条：existing_map 已有 → 应走 UPDATE 路径
-    assert_eq!(
-        existing_map.get("重复药材"),
-        Some(&new_id),
-        "第二条应判定为更新"
-    );
+    let cnt: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM medicines WHERE name='重复药材'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(cnt, 1, "同名两条只应建 1 味药材");
 }
 
 // 避免未使用警告
@@ -875,10 +871,6 @@ fn test_validate_ymd() {
     assert!(validate_ymd("不是日期", "效期").is_err());
     // 非法日历日（2 月 30 日）应拒绝
     assert!(validate_ymd("2026-02-30", "效期").is_err());
-}
-
-fn _ensure_arc_used() {
-    let _ = Arc::new(1);
 }
 
 // ---------- 009 关联表精确回扣测试 ----------
@@ -1230,31 +1222,26 @@ fn test_fefo_insufficient_stock_returns_error() {
 
 #[test]
 fn test_batch_inbound_merges_same_batch() {
-    // 模拟 update_stock 入库逻辑：同批次已存在应合并数量
+    // update_stock 入库：同批次已存在应合并数量（调用真实 impl）
     let db = setup_db();
     let conn = db.lock().unwrap();
     let mid = insert_test_medicine(&conn, "同批合并测试");
     // 已存在批次 BATCH-A，库存 50
     insert_test_batch(&conn, mid, "BATCH-A", Some("2027-06-01"), 50.0, 1000);
 
-    // 模拟 update_stock 的入库合并路径（同 medicine_id + batch_no）
-    let tx = conn.unchecked_transaction().unwrap();
-    let change = 30.0_f64;
-    let existing: Option<(i64, f64)> = tx
-        .query_row(
-            "SELECT id, quantity FROM inventory WHERE medicine_id=?1 AND batch_no=?2",
-            params![mid, "BATCH-A"],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()
-        .unwrap();
-    let (inv_id, old_qty) = existing.expect("应找到同批次");
-    tx.execute(
-        "UPDATE inventory SET quantity=?1, updated_at=CURRENT_TIMESTAMP WHERE id=?2",
-        params![old_qty + change, inv_id],
+    // 同批次再入 30
+    update_stock_impl(
+        &conn,
+        mid,
+        30.0,
+        true,
+        None,
+        None,
+        Some("BATCH-A".to_string()),
+        None,
+        None,
     )
     .unwrap();
-    tx.commit().unwrap();
 
     // 该批次库存应为 80
     let qty: f64 = conn
@@ -1278,29 +1265,25 @@ fn test_batch_inbound_merges_same_batch() {
 
 #[test]
 fn test_batch_inbound_new_batch_creates_new_row() {
-    // 模拟 update_stock 入库逻辑：新批次应新建 inventory 行
+    // update_stock 入库：新批次应新建 inventory 行（调用真实 impl）
     let db = setup_db();
     let conn = db.lock().unwrap();
     let mid = insert_test_medicine(&conn, "新批新建测试");
     insert_test_batch(&conn, mid, "BATCH-A", Some("2027-06-01"), 50.0, 1000);
 
     // 入库新批次 BATCH-B 30
-    let tx = conn.unchecked_transaction().unwrap();
-    let existing: Option<(i64, f64)> = tx
-        .query_row(
-            "SELECT id, quantity FROM inventory WHERE medicine_id=?1 AND batch_no=?2",
-            params![mid, "BATCH-B"],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()
-        .unwrap();
-    assert!(existing.is_none(), "BATCH-B 应不存在");
-    tx.execute(
-            "INSERT INTO inventory (medicine_id, batch_no, expiry_date, quantity, unit, price_cents, min_stock) VALUES (?1,?2,?3,?4,'g',?5,0)",
-            params![mid, "BATCH-B", "2028-01-01", 30.0, 1000],
-        )
-        .unwrap();
-    tx.commit().unwrap();
+    update_stock_impl(
+        &conn,
+        mid,
+        30.0,
+        true,
+        None,
+        None,
+        Some("BATCH-B".to_string()),
+        None,
+        Some("2028-01-01".to_string()),
+    )
+    .unwrap();
 
     // 总库存应为 80（50 + 30）
     assert_eq!(get_quantity(&conn, mid), 80.0);
@@ -1316,7 +1299,7 @@ fn test_batch_inbound_new_batch_creates_new_row() {
 
 #[test]
 fn test_cross_batch_deduction_applies_correctly() {
-    // 模拟 update_stock 出库：select_batches_fefo 返回后逐批次扣减
+    // update_stock 出库：FEFO 跨批次扣减（调用真实 impl）
     let db = setup_db();
     let conn = db.lock().unwrap();
     let mid = insert_test_medicine(&conn, "跨批扣减测试");
@@ -1324,16 +1307,7 @@ fn test_cross_batch_deduction_applies_correctly() {
     let b2 = insert_test_batch(&conn, mid, "B2", Some("2027-01-01"), 50.0, 1200);
 
     // 出库 40：应扣 B1 全部 30 + B2 10
-    let tx = conn.unchecked_transaction().unwrap();
-    let batches = select_batches_fefo(&tx, mid, 40.0).expect("FEFO 应成功");
-    for b in &batches {
-        tx.execute(
-            "UPDATE inventory SET quantity=?1, updated_at=CURRENT_TIMESTAMP WHERE id=?2",
-            params![b.batch_qty - b.deduct, b.batch_id],
-        )
-        .unwrap();
-    }
-    tx.commit().unwrap();
+    update_stock_impl(&conn, mid, 40.0, false, None, None, None, None, None).unwrap();
 
     let b1_qty: f64 = conn
         .query_row(
@@ -1356,58 +1330,44 @@ fn test_cross_batch_deduction_applies_correctly() {
 
 #[test]
 fn test_list_expiring_batches_query() {
-    // 验证 list_expiring_batches 的 SQL 筛选逻辑：
+    // 验证 list_expiring_batches（调用真实 impl）：
     // 仅返回有效期、quantity>0 且在 N 天内到期的批次，按效期升序
     let db = setup_db();
     let conn = db.lock().unwrap();
     let mid = insert_test_medicine(&conn, "效期预警测试");
-    // 近效期（30天内）— 应命中
-    insert_test_batch(&conn, mid, "近效期", Some("2026-08-15"), 20.0, 1000);
-    // 远效期（>30天）— 不应命中
-    insert_test_batch(&conn, mid, "远效期", Some("2027-12-31"), 50.0, 1000);
-    // 已过期 — 应命中（date <= now+N 包含过去日期）
-    insert_test_batch(&conn, mid, "已过期", Some("2025-01-01"), 10.0, 1000);
+    // fixture 用相对当天日期，测试不随时间腐烂
+    let d = |days: i64| -> String {
+        (chrono::Local::now() + chrono::Duration::days(days))
+            .format("%Y-%m-%d")
+            .to_string()
+    };
+    // 近效期（15天后，30 天窗口内）— 应命中
+    insert_test_batch(&conn, mid, "近效期", Some(&d(15)), 20.0, 1000);
+    // 远效期（400天后）— 不应命中
+    insert_test_batch(&conn, mid, "远效期", Some(&d(400)), 50.0, 1000);
+    // 已过期（90天前）— 应命中（date <= now+N 包含过去日期）
+    insert_test_batch(&conn, mid, "已过期", Some(&d(-90)), 10.0, 1000);
     // 无效期 — 不应命中
     insert_test_batch(&conn, mid, "无期", None, 100.0, 1000);
     // 效期在窗口内但库存为 0 — 不应命中
-    insert_test_batch(&conn, mid, "零库存", Some("2026-08-10"), 0.0, 1000);
+    insert_test_batch(&conn, mid, "零库存", Some(&d(10)), 0.0, 1000);
 
-    // 模拟 list_expiring_batches 的查询（30 天窗口）
-    let mut stmt = conn
-        .prepare(
-            "SELECT i.id, i.batch_no, i.expiry_date, i.quantity
-                 FROM inventory i
-                 JOIN medicines m ON i.medicine_id = m.id
-                 WHERE i.expiry_date IS NOT NULL
-                   AND i.expiry_date != ''
-                   AND date(i.expiry_date) <= date('now', ?1)
-                   AND i.quantity > 0
-                 ORDER BY i.expiry_date ASC",
-        )
-        .unwrap();
-    let rows = stmt
-        .query_map(params!["+30 days"], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, f64>(3)?,
-            ))
-        })
-        .unwrap();
-    let results: Vec<(i64, String, String, f64)> = rows.map(|r| r.unwrap()).collect();
+    // 30 天窗口
+    let results = list_expiring_batches_impl(&conn, Some(30)).unwrap();
 
     // 应返回 2 条：已过期 + 近效期
     assert_eq!(results.len(), 2, "应命中近效期和已过期 2 条");
     // 按效期升序：已过期 < 近效期
-    assert_eq!(results[0].1, "已过期", "效期最早应排第一");
-    assert_eq!(results[1].1, "近效期");
+    assert_eq!(results[0].batch_no, "已过期", "效期最早应排第一");
+    assert_eq!(results[1].batch_no, "近效期");
 }
 
 #[test]
 fn test_dashboard_low_stock_aggregates_across_batches() {
-    // 验证 get_dashboard_data 的低库存聚合：按 medicine_id SUM(quantity) 后比较 min_stock
-    // 注意：种子迁移 001/007 会插入约 400 味药材库存，本测试只验证聚合 SQL 语义
+    // 验证 get_dashboard_data 的低库存聚合（调用真实 impl）：
+    // 跨批次 SUM(quantity) 后与 MIN(min_stock) 比较
+    // 种子迁移会预置药材库存，故用"测试药材是否出现在 low_stock_list"断言，
+    // 不对全库计数做绝对断言
     let db = setup_db();
     let conn = db.lock().unwrap();
     let mid = insert_test_medicine(&conn, "多批低库存测试");
@@ -1423,62 +1383,54 @@ fn test_dashboard_low_stock_aggregates_across_batches() {
         )
         .unwrap();
 
-    // 模拟 get_dashboard_data 的低库存聚合 SQL，仅对测试药材统计
-    let is_low: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM (
-                    SELECT medicine_id, SUM(quantity) as total_qty, MIN(min_stock) as min_threshold
-                    FROM inventory
-                    WHERE medicine_id = ?1
-                    GROUP BY medicine_id
-                    HAVING total_qty <= min_threshold
-                )",
-            params![mid],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(is_low, 1, "合计 80 <= min_stock 100 应判为低库存");
+    let dashboard = get_dashboard_data_impl(&conn).unwrap();
+    let low = dashboard
+        .low_stock_list
+        .iter()
+        .find(|i| i.medicine_id == mid)
+        .expect("合计 80 <= min_stock 100 应判为低库存");
+    assert_eq!(low.quantity, 80.0, "应聚合两批次总量");
+    assert_eq!(low.min_stock, 100.0, "阈值取 MIN(min_stock)");
 
-    // 验证非低库存场景：插入库存充足的药材（合计 500 > min_stock 100）
+    // 非低库存场景：合计 500 > min_stock 100，不应出现在列表
     let mid2 = insert_test_medicine(&conn, "充足药材");
     conn.execute(
             "INSERT INTO inventory (medicine_id, batch_no, expiry_date, quantity, unit, price_cents, min_stock) VALUES (?1,'B1','2027-06-01',500,'g',1000,100)",
             params![mid2],
         )
         .unwrap();
-    let is_low2: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM (
-                    SELECT medicine_id, SUM(quantity) as total_qty, MIN(min_stock) as min_threshold
-                    FROM inventory
-                    WHERE medicine_id = ?1
-                    GROUP BY medicine_id
-                    HAVING total_qty <= min_threshold
-                )",
-            params![mid2],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(is_low2, 0, "合计 500 > 100 不应判为低库存");
+    let dashboard = get_dashboard_data_impl(&conn).unwrap();
+    assert!(
+        !dashboard
+            .low_stock_list
+            .iter()
+            .any(|i| i.medicine_id == mid2),
+        "合计 500 > 100 不应判为低库存"
+    );
 }
 
 #[test]
 fn test_stock_value_and_stats_aggregate_in_cents() {
-    // 库存总值：克数 × 单价分，聚合后 CAST 回整数分
+    // 库存总值：克数 × 单价分，聚合后 CAST 回整数分（调用真实 impl，
+    // 用插入前后的差值断言，隔离种子库存的基线）
     let db = setup_db();
     let conn = db.lock().unwrap();
     let mid = insert_test_medicine(&conn, "库存总值整数分测试");
+    let baseline = get_dashboard_data_impl(&conn)
+        .unwrap()
+        .total_stock_value_cents;
+
     insert_test_batch(&conn, mid, "B1", Some("2026-12-01"), 30.0, 1000);
     insert_test_batch(&conn, mid, "B2", Some("2027-06-01"), 50.0, 1500);
 
-    let value: Cents = conn
-        .query_row(
-            "SELECT CAST(ROUND(COALESCE(SUM(quantity*price_cents),0)) AS INTEGER) FROM inventory WHERE medicine_id=?1",
-            params![mid],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(value, 105_000, "30g×10元 + 50g×15元 = 1050 元 = 105000 分");
+    let value = get_dashboard_data_impl(&conn)
+        .unwrap()
+        .total_stock_value_cents;
+    assert_eq!(
+        value - baseline,
+        105_000,
+        "30g×10元 + 50g×15元 = 1050 元 = 105000 分"
+    );
 
     // 统计汇总：处方金额直接按整数分求和，保留分位精度
     conn.execute(

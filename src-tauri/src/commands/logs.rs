@@ -15,6 +15,25 @@ pub fn list_operation_logs(
     state: State<'_, DbState>,
 ) -> Result<Vec<OperationLog>, String> {
     let conn = state.lock()?;
+    list_operation_logs_impl(
+        &conn,
+        operation_type,
+        target_type,
+        start_date,
+        end_date,
+        limit,
+    )
+}
+
+/// list_operation_logs 的可测核心，供单元测试直接调用
+pub(crate) fn list_operation_logs_impl(
+    conn: &Connection,
+    operation_type: Option<String>,
+    target_type: Option<String>,
+    start_date: Option<String>,
+    end_date: Option<String>,
+    limit: Option<i64>,
+) -> Result<Vec<OperationLog>, String> {
     let limit = limit.unwrap_or(200).clamp(1, 2000);
 
     let mut sql = String::from(
