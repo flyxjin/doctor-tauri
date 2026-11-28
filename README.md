@@ -1,6 +1,6 @@
-# 中药材销售管理系统 v1.17.0
+# 中药材销售管理系统 v1.23.0
 
-> 面向中医诊所 / 中药房的桌面端开方与销售管理软件，内置 488 味药材库、169 张经典方剂模板、十八反十九畏配伍禁忌实时预警、患者过敏史冲突检测、批次效期 FEFO 出库。
+> 面向中医诊所 / 中药房的桌面端开方与销售管理软件，内置 488 味药材库、169 张经典方剂模板、十八反十九畏配伍禁忌实时预警、患者过敏史冲突检测、批次效期 FEFO 出库、收款登记与日结冲正。
 
 基于 **Tauri 2.x + React 19 + Rust** 构建，安装包仅 3 MB，启动秒开，原生 Windows 体验。
 
@@ -10,14 +10,14 @@
 
 - **首页看板**：今日营收与处方数横幅、**今日应复诊提醒（含逾期，开方时设定周期）**、近 7 天营收趋势、低库存预警（带「去入库」直达）、最近 5 张处方（双击跳转详情）
 - **药材管理**：488 味内置中药材（含别名、分类、药性、归经、功效、主治、用法、用量、禁忌、备注）、按分类筛选、CSV / Excel (.xlsx) 批量导入导出、详情 Drawer
-- **智能开方**：药材检索（**键盘 ↑↓ 选药 + Enter 加药**）+ 169 张经典方剂一键导入 + 十八反十九畏自动预警 + **患者过敏史冲突检测** + **重名患者显式提示** + 默认剂量从 `dosage` 字段解析 + **复诊提醒（N 天后应诊，看板自动汇总）** + 未保存处方切换页面拦截确认
-- **库存管理**：批次 + 效期管理、FEFO 近效期优先出库、入库/出库 Modal 带余量提示、低/零库存行背景高亮、库存变更历史 Drawer、效期预警横幅
+- **智能开方**：药材检索（**键盘 ↑↓ 选药 + Enter 加药**，支持**拼音码**全拼/首字母）+ 169 张经典方剂与**「我的方剂」个人模板**一键导入 + **帖数（剂数）与煎服法** + 十八反十九畏自动预警 + **患者过敏史冲突检测** + **重名患者显式提示** + 默认剂量从 `dosage` 字段解析 + **复诊提醒（N 天后应诊，看板自动汇总）** + 未保存处方切换页面/菜单拦截确认
+- **库存管理**：批次 + 效期管理、FEFO 近效期优先出库、入库/出库 Modal 带余量提示、**单价行内编辑 + 按分类批量调价**、低/零库存行背景高亮、库存变更历史 Drawer、效期预警横幅（预警天数 1~365 可配）
 - **处方历史**：日期范围 + 关键字后端筛选、处方打印、删除自动按批次精确回扣库存、**收款作废（账务冲正，原因留痕，可重新收款修正）**、**收款日结单打印（诊所抬头 + 已收/待收/作废三栏汇总）**、CSV 导出、复制到处方（复诊一键带入原方）
-- **销售统计**：5 种时间范围 + 纯 SVG 销售趋势折线图（销售额 + 处方数双线）、热销药材 TOP10、CSV 导出
+- **销售统计**：5 种时间范围 + 纯 SVG 销售趋势折线图（销售额 + 处方数双线）、热销药材 TOP10、**医师开方量 TOP20**、CSV 导出
 - **患者档案**：患者 CRUD + 过敏史 + 既往病史、详情 Drawer 展示历史处方 + 消费统计 + 复诊一键复制处方
-- **系统设置**：数据备份与还原（SHA256 校验）+ 每日启动自动备份（保留 14 份自动备份）+ 超期提醒、操作日志查询（类型 + 日期范围筛选）、Gitee 无感自动更新（静默下载 + 下载后 SHA256 完整性校验 + 弹窗提示安装）、帮助/关于弹窗（F1）
+- **系统设置**：首次使用向导（诊所信息 / 应用锁 / 完成标记）+ 数据备份与还原（SHA256 校验）+ 每日启动自动备份（保留 14 份自动备份）+ 超期提醒、操作日志查询（类型 + 日期范围筛选）、Gitee 无感自动更新（静默下载 + 下载后 SHA256 完整性校验 + 弹窗提示安装）、帮助/关于弹窗（F1）
 - **数据安全**：启动应用锁（PIN 门禁，PBKDF2 哈希存储，连错 5 次锁定 5 分钟且重启不可绕过，8 位恢复码找回）+ 备份文件 Windows DPAPI 加密（绑定当前 Windows 账户，复制到其他电脑无法解密）+ 无清单备份拒绝还原
-- **安全加固**：CSP 策略、SQL 全参数化、路径遍历防护、金额服务端重算、CRUD 全事务原子化、处方删除按批次精确回扣、更新包 SHA256 校验 + 下载源白名单 + 安装程序路径校验、CSV 公式注入防护（前后端）
+- **安全加固**：CSP 策略、SQL 全参数化、路径遍历防护、**金额全链路整数分存储与服务端重算（v1.18.0）**、CRUD 全事务原子化、处方删除按批次精确回扣、更新包 SHA256 校验 + 下载源白名单 + 安装程序路径校验、CSV 公式注入防护（前后端）
 
 ---
 
@@ -30,8 +30,8 @@
 | 前端 | React 19 + TypeScript 严格模式 | 函数组件 + Hooks |
 | UI 库 | Ant Design 5.x | 中文 locale，路由懒加载，侧边栏可折叠 |
 | 状态 | TanStack Query 5 | 服务端状态 + 自动失效 + staleTime 分级缓存 |
-| 构建 | Vite 5 | 生产产物分包：antd / react / query / icons / date 五 vendor chunk |
-| 测试 | Vitest + cargo test | 前端 90 测试 + 后端 105 测试 |
+| 构建 | Vite 7 | 生产产物分包：antd / react / query / icons / date 五 vendor chunk |
+| 测试 | Vitest + cargo test | 前端 117 测试 + 后端 114 测试 |
 
 ---
 
@@ -59,8 +59,8 @@ npm run tauri:build
 ```
 
 产物位置：
-- **NSIS 安装包**：`src-tauri/target/release/bundle/nsis/中药材销售管理系统_1.17.0_x64-setup.exe`（约 3 MB）
-- **便携 EXE**：`src-tauri/target/release/medicine-system.exe`（约 7 MB）
+- **NSIS 安装包**：`src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/中药材销售管理系统_1.23.0_x64-setup.exe`（约 3 MB）
+- **便携 EXE**：`src-tauri/target/x86_64-pc-windows-msvc/release/medicine-system.exe`（约 7 MB）
 
 > NSIS 安装包采用 `currentUser` 模式（v1.12.0 起），安装到当前用户的应用目录（**无需管理员权限**，更新全程免 UAC 弹窗），简体中文向导，支持 `/S` 静默安装参数。旧版（v1.11.0 及之前）为 `perMachine` 全机安装，升级后软件会自动检测旧版残留并引导清理。
 
@@ -100,18 +100,18 @@ npm run version:sync
 
 ### 3. 开处方（Prescription）
 
-- 左侧药材搜索面板：支持拼音 / 汉字 / 别名检索
-- 右侧处方编辑：数量、单价可编辑，小计与总金额实时计算
+- 左侧药材搜索面板：支持拼音码（全拼/首字母，如 dh→大黄/当归）/ 汉字 / 别名检索
+- 右侧处方编辑：数量、单价可编辑，**帖数（剂数）与煎服法**，小计与总金额实时计算
 - **患者姓名 AutoComplete**：选中已有患者自动回填年龄/性别/过敏史
 - **过敏史冲突检测**：实时校验处方药材与患者过敏史，区分「药材名直接匹配」与「禁忌字段提及」两种命中
 - **默认剂量解析**：从 `Medicine.dosage` 字段（如"3-9g"）解析推荐起始用量取下限，无法解析时回退 10g
 - **复诊提醒**：开方时可选"N 天后复诊"，首页看板按患者最新一张处方自动汇总今日应诊/逾期名单，复诊开新方自动清除旧提醒
 - **重名患者提示**：姓名与多位档案重名时显式提示"本处方将不关联具体档案"
-- **配伍禁忌预警**：完整实现中医十八反（31 对）+ 十九畏（10 对），匹配采用「包含」策略兼容炮制前后缀（如「生甘草」匹配「甘草」）
-- **经典方剂模板**：169 张经典方（四君子汤、六味地黄丸、小柴胡汤等）一键导入，自动匹配药材
+- **配伍禁忌预警**：中医十八反（44 对，含芍药/诸参/贝母变体）+ 十九畏（10 对），双向「包含」匹配兼容炮制前后缀（如「生甘草」匹配「甘草」）
+- **经典方剂模板**：169 张经典方（四君子汤、六味地黄丸、小柴胡汤等）一键导入，自动匹配药材；**「另存为我的方剂」**沉淀个人常用方（同名覆盖）
 - **处方明细库存余量**：每味药下方显示当前库存，不足时红色预警
-- 保存处方时跨批次 FEFO 扣减库存（事务保证，库存不足自动回滚）
-- 总金额由服务端重新 sum 计算，不信任前端传入
+- 保存处方时按 单帖用量 × 帖数 跨批次 FEFO 扣减库存（事务保证，库存不足自动回滚）
+- 总金额以整数分由服务端重算（Σ 单帖金额 × 帖数），不信任前端传入
 
 ### 4. 库存管理（Inventory）
 
@@ -121,7 +121,8 @@ npm run version:sync
 - **FEFO 近效期优先出库**：出库时自动按「近效期 → 无效期 → 入库时间」顺序跨批次扣减
 - 入库 / 出库 Modal：操作人、备注、数量校验、批次号/生产日期/效期录入、库存余量提示
 - **库存变更历史 Drawer**：点击「历史」按钮查看该药材所有出入库记录，支持类型颜色标识（入库=绿、出库=橙、退库=蓝）
-- **效期预警横幅**：近 30 天到期/已过期批次红色标签提示
+- **效期预警横幅**：近 N 天（缺省 30，可在设置页 1~365 配置）到期/已过期批次红色标签提示
+- **单价行内编辑 + 按分类批量调价**：批次单价直接在表格里改；「按分类调价」支持设为固定价或按现价上下浮动（-95% ~ 500%），专治种子数据的假价格落地
 - **行背景高亮**：低库存行橙色背景、零库存行红色背景
 - 一键导出当前筛选结果 CSV
 
@@ -152,7 +153,7 @@ npm run version:sync
 - 患者 CRUD：姓名、性别、年龄、电话、地址、过敏史、既往病史、备注
 - 详情 Drawer：历史处方列表 + 消费统计（总消费 / 处方数 / 首次就诊 / 末次就诊）
 - **复诊一键复制处方**：详情页处方历史表格新增「复制」按钮，闭合患者复诊业务流程
-- 通过 `patient_name` 与处方表关联
+- 通过 `patient_id` 外键与处方表关联（v1.8.0 迁移 012；改名自动同步历史处方姓名快照，无档案/重名的历史数据回退姓名匹配）
 - CSV 导出
 
 ### 8. 批量导入（BatchImport）
@@ -166,33 +167,36 @@ npm run version:sync
 
 ### 9. 系统设置（Settings）
 
+- **首次使用向导**：全新安装首次启动引导配置诊所信息与应用锁（可跳过），完成标记防重复弹出
 - **数据安全**：启动应用锁（PIN 4~12 位、连错 5 次锁定 5 分钟、8 位恢复码找回）、备份文件加密开关（DPAPI，默认开启）
 - **版本信息**：当前版本 + 最新版本对比 + 更新日志
 - **无感自动更新**：启动后延迟 1.5s 后台静默检查 Gitee Release，发现新版本流式下载到 `%APPDATA%/com.medicine.system/downloads/`，下载完成后弹窗提示"立即更新"，用户确认后调用 NSIS 静默安装（`/S`）+ 应用自动退出
 - **手动更新路径**：手动点击"启动安装程序"显式走 NSIS 安装向导 UI
 - **数据备份**：一键创建备份（默认 DPAPI 加密 + SHA256 校验），备份列表支持还原与删除，还原强制要求清单校验
-- **操作日志**：最近 100 条操作记录，按类型筛选（CREATE / UPDATE / DELETE / STOCK / IMPORT），颜色标识
+- **操作日志**：操作记录查询，按类型 + 日期范围筛选，颜色标识
 
 ---
 
 ## 数据库设计
 
-数据库文件位于 `%APPDATA%\com.medicine.system\medicine_system.db`，9 张业务表 + 1 张迁移追踪表。**应用锁配置（PIN/恢复码哈希、锁定状态）与备份加密开关存于 `app_settings` 键值表**，备份文件（含每日自动备份）默认以 Windows DPAPI 加密，主数据库文件本身暂为明文（整库加密规划中）。
+数据库文件位于 `%APPDATA%\com.medicine.system\medicine_system.db`，11 张业务表 + 1 张迁移追踪表。**应用锁配置（PIN/恢复码哈希、锁定状态）、备份加密开关、诊所抬头、效期预警天数均存于 `app_settings` 键值表**；金额列全链路为整数分（v1.18.0 迁移 018，1 元 = 100 分）；备份文件（含每日自动备份）默认以 Windows DPAPI 加密，主数据库文件本身暂为明文（整库加密规划中）。
 
 | 表名 | 用途 |
 |------|------|
 | `medicines` | 药材信息（名称 / 别名 / 分类 / 药性 / 功效等 12 字段） |
-| `inventory` | 库存记录（批次号 / 数量 / 单位 / 单价 / 最低库存 / 生产日期 / 效期） |
-| `prescriptions` | 处方主表（患者信息 / 诊断 / 总金额 / 开方日期） |
-| `prescription_items` | 处方明细（药材 / 数量 / 单价 / 小计 / 批次 ID） |
-| `prescription_item_batches` | 处方明细与批次扣减关联表（精确回扣） |
-| `inventory_history` | 库存变更历史（入库 / 出库 / 退库 + 操作人 + 金额） |
+| `inventory` | 库存记录（批次号 / 数量 / 单位 / 单价分 / 最低库存 / 生产日期 / 效期） |
+| `prescriptions` | 处方主表（患者外键与信息快照 / 诊断 / 总金额分 / 开方日期 / 帖数 / 煎服法 / 复诊天数） |
+| `prescription_items` | 处方明细（药材 / 单帖用量 / 单价分 / 小计分 / 批次 ID） |
+| `prescription_item_batches` | 处方明细与批次扣减关联表（逐批次精确回扣） |
+| `inventory_history` | 库存变更历史（入库 / 出库 / 退库 + 操作人 + 金额分） |
 | `patients` | 患者档案（姓名 / 性别 / 年龄 / 过敏史 / 病史等） |
 | `operation_logs` | 操作日志（CREATE / UPDATE / DELETE / STOCK / IMPORT） |
-| `payments` | 收款记录（实收金额 / 方式 / 操作人 / 收款时间 + 作废审计字段，一处方一条） |
+| `payments` | 收款记录（实收金额分 / 方式 / 操作人 / 收款时间 + 作废审计字段，一处方一条） |
+| `app_settings` | 应用键值配置（诊所抬头 / 效期预警天数 / 应用锁 / 加密开关 / 向导标记） |
+| `my_templates` | 「我的方剂」个人模板（同名覆盖） |
 | `schema_migrations` | SQL 迁移版本追踪（幂等执行） |
 
-迁移脚本位于 `src-tauri/migrations/`（16 个文件），编译期 `include_str!` 嵌入二进制，启动时自动执行未应用的迁移。
+迁移脚本位于 `src-tauri/migrations/`（18 个文件），编译期 `include_str!` 嵌入二进制，启动时自动执行未应用的迁移。
 
 ### SQLite 性能优化
 
@@ -208,14 +212,15 @@ PRAGMA foreign_keys = ON;        -- 外键级联
 
 ## 配伍禁忌规则
 
-完整保留中医十八反、十九畏配伍禁忌规则，源码位于 [compatibility.rs](src-tauri/src/compatibility.rs)：
+完整保留中医十八反、十九畏配伍禁忌规则（共 54 对），源码位于 [compatibility.rs](src-tauri/src/compatibility.rs)：
 
 - **十八反·甘草反甘遂/大戟/海藻/芫花**（4 对）
 - **十八反·乌头（川乌/草乌/附子）反贝母/瓜蒌/半夏/白蔹/白及**（20 对）
 - **十八反·藜芦反人参/沙参/丹参/玄参/苦参/细辛/芍药**（7 对）
+- **临床变体补充**（13 对）：藜芦反白芍/赤芍/党参/西洋参/太子参，乌头类反川贝/浙贝（确保「白芍」「川贝」等临床常用名直接命中）
 - **十九畏**（10 对，如硫黄畏朴硝、巴豆畏牵牛、人参畏五灵脂等）
 
-匹配采用「包含」策略：`"生甘草"` 匹配 `"甘草"`，兼容炮制前后缀。
+匹配采用「双向包含」策略：`"生甘草"` 匹配 `"甘草"`（炮制前后缀），`"白芍药"` 匹配 `"芍药"`（别名变体）。
 
 ---
 
@@ -224,11 +229,13 @@ PRAGMA foreign_keys = ON;        -- 外键级联
 ```
 ./                               # 仓库根目录（npm 脚本与 Vite 工程在此）
 ├── src/                          # React 前端
-│   ├── api/tauri.ts              # Tauri invoke 封装（53 个命令封装）
-│   ├── components/               # EmptyState / ErrorBoundary / LockScreen / StatCard / TrendChart / QueryErrorAlert 等
+│   ├── api/tauri.ts              # Tauri invoke 封装（54 个命令封装，唯一 IPC 入口）
+│   ├── components/               # EmptyState / ErrorBoundary / LockScreen / StatCard / TrendChart /
+│   │                             #   QueryErrorAlert / TemplateSelector / PaymentModal / MoneyInput 等
 │   ├── data/                     # 处方模板 JSON
 │   ├── hooks/                    # useCrudMutations / useCsvExport / useCopyToPrescription
-│   ├── layouts/MainLayout.tsx    # 侧边栏（可折叠）+ 内容区布局
+│   ├── layouts/MainLayout.tsx    # 侧边栏（可折叠）+ 内容区布局 + 全局快捷键 + 向导/更新/备份提醒
+│   ├── mocks/tauriMock.ts        # 浏览器演示模式内存后端（拦截 invoke，行为与后端对齐并有测试兜底）
 │   ├── pages/                    # 9 个页面
 │   │   ├── Dashboard.tsx         # 首页概览
 │   │   ├── MedicineList.tsx      # 药材管理
@@ -240,16 +247,18 @@ PRAGMA foreign_keys = ON;        -- 外键级联
 │   │   ├── BatchImport.tsx       # 批量导入
 │   │   └── Settings.tsx          # 系统设置
 │   ├── services/templateService.ts # 方剂模板服务（类型守卫校验 JSON）
-│   ├── types/index.ts            # TypeScript 类型定义
-│   └── utils/                    # csv / format / print / inventory / allergy / dosage /
-│                                 #   lockRecovery / settlementPrint / cacheInvalidation 工具
+│   ├── types/index.ts            # TypeScript 类型定义（与 Rust models.rs 一一对应）
+│   └── utils/                    # csv / money（整数分）/ queryKeys（查询键工厂）/ format / print /
+│                                 #   inventory / allergy / dosage / unsavedGuard / lockRecovery /
+│                                 #   settlementPrint / cacheInvalidation 工具
 ├── src-tauri/                    # Rust 后端
 │   ├── src/
 │   │   ├── lib.rs                # 应用入口 + 命令注册（域全路径）
 │   │   ├── commands/             # IPC 命令层（按业务域拆分，mod.rs 共享辅助 + re-export）
-│   │   │   ├── mod.rs            #   共享辅助（log_operation/round_amount/map_*_row 等）
+│   │   │   ├── mod.rs            #   共享辅助（log_operation / 金额整数分工具 / push_audit_day_range 时间口径 / map_*_row）
 │   │   │   ├── medicine.rs       #   药材 CRUD
-│   │   │   ├── inventory.rs      #   库存（批次/FEFO/盘点/调价/效期）
+│   │   │   ├── inventory.rs      #   库存（批次/盘点/调价/效期）
+│   │   │   ├── stock_ledger.rs   #   库存账本（流水唯一写入 + FEFO 扣减唯一应用）
 │   │   │   ├── prescription.rs   #   处方（创建扣减/删除回扣/打印 HTML/配伍检查）
 │   │   │   ├── patient.rs        #   患者档案
 │   │   │   ├── settings.rs       #   应用设置 / 我的方剂 / 全新安装检测
@@ -258,15 +267,16 @@ PRAGMA foreign_keys = ON;        -- 外键级联
 │   │   │   ├── import_export.rs  #   批量导入 / CSV 导出
 │   │   │   ├── logs.rs           #   操作日志
 │   │   │   ├── backup.rs         #   备份还原命令层
-│   │   │   └── tests.rs          #   跨域集成单测（含迁移注册防漏）
+│   │   │   └── tests.rs          #   跨域集成单测（直调 *_impl 真身，含迁移注册防漏）
 │   │   ├── security.rs           # 数据安全：应用锁（PBKDF2 PIN + 恢复码）+ 备份 DPAPI 加解密
-│   │   ├── compatibility.rs      # 配伍禁忌引擎
+│   │   ├── compatibility.rs      # 配伍禁忌引擎（54 对规则）
 │   │   ├── db.rs                 # 数据库管理 + 迁移
-│   │   ├── models.rs             # 数据模型
+│   │   ├── models.rs             # 数据模型（金额字段为整数分 *_cents）
 │   │   └── updater.rs            # 自动更新（含静默下载）
-│   ├── migrations/               # SQL 迁移（16 个文件）
+│   ├── migrations/               # SQL 迁移（18 个文件）
 │   └── tauri.conf.json           # Tauri 配置
-├── scripts/sync-version.mjs      # 版本号 SSOT 同步脚本
+├── scripts/                      # sync-version.mjs（版本 SSOT）/ release.mjs（一键发布）/
+│                                 #   copyright-package.mjs（软著鉴别材料）
 ├── distrib/                      # 便携版分发目录（install.bat / uninstall.bat）
 ├── package.json
 └── vite.config.ts                # 生产分包配置
@@ -276,41 +286,42 @@ PRAGMA foreign_keys = ON;        -- 外键级联
 
 ## 测试
 
-### 后端测试（105 个）
+### 后端测试（114 个）
 
 ```powershell
 cd src-tauri
 cargo test --lib
 ```
 
-覆盖：
-- HTML 转义、CSV 模板、序列化往返
-- 库存出入库事务、批次 FEFO 出库、同批合并、跨批扣减
-- 处方创建扣库存 + 不足回滚 + 跨批次删除精确回扣
-- 效期预警查询、低库存聚合
-- 批量查询 N+1 消除、batch_import HashMap 预查模式
-- 配伍禁忌（十八反/十九畏）
-- 数据库迁移与外键
-- 版本比较工具函数
-- 数据安全：PIN 哈希往返与规则、锁定状态机（连错锁定/成功清零）、恢复码流程、DPAPI 加解密与篡改检测、加密备份往返、还原强制清单校验（缺清单/缺校验值/校验不匹配/明文与加密往返）
-- 架构防漏：migrations/ 目录与 MIGRATIONS 数组一一对应且顺序一致
-- 数据安全补充：已启用应用锁时拒绝裸 setup（防绕过旧 PIN 换锁）
+测试全部**直接调用命令核心 `*_impl(&Connection)` 真身**（v1.19.0 起，不复写 SQL 模拟）。覆盖：
+- 库存出入库事务、批次 FEFO 出库、同批合并、跨批扣减、不足不做部分扣减
+- 处方创建扣库存（含帖数放大）+ 不足回滚 + 跨批次删除精确回扣 + 同名多行去重回扣
+- 收款校验与作废冲正、日结半开区间口径
+- 效期预警查询（相对当天日期 fixture）、低库存跨批聚合、库存总值整数分聚合
+- 批量导入 UPSERT、同批次重名走更新
+- 配伍禁忌（十八反/十九畏双向包含与变体）
+- 数据库迁移与外键（018 整数分迁移含逐表金额比对 fixture）
+- 数据安全：PIN 哈希往返与规则、锁定状态机（连错锁定/成功清零）、恢复码流程、DPAPI 加解密与篡改检测、加密备份往返、还原强制清单校验（缺清单/缺校验值/校验不匹配/明文与加密往返）、已启用应用锁时拒绝裸 setup
+- 版本比较工具函数、时间口径（业务日期本地墙上时间 / 审计时间戳 UTC 回归）
+- 架构防漏：migrations/ 目录与 MIGRATIONS 数组一一对应且顺序一致；库存流水 INSERT 只允许出现在 stock_ledger.rs（`test_history_insert_is_centralized`）
 
-### 前端测试（90 个）
+### 前端测试（117 个）
 
 ```powershell
 npm run test -- --run
 ```
 
 覆盖：
-- `utils/format.ts` 错误映射（10）
-- `utils/csv.ts` 解析与生成（15）
-- `utils/templateService.ts` 方剂模板（10）
-- `utils/allergy.ts` 过敏关键词解析与冲突检测（11）
-- `utils/dosage.ts` 默认剂量解析（7）
-- `utils/inventory.ts` 库存聚合与效期状态（14）
-- `pages/` 开处方保存流程 + 库存盘点（6）
-- `mocks/` 演示模式契约测试（2）：api/tauri.ts 每个命令都有 mock 实现且无遗留
+- `utils/format.ts` 错误映射、`utils/csv.ts` 解析与生成（引号内换行/公式注入防护）
+- `utils/money.ts` 整数分边界换算（formatCents / yuanToCents / parseYuanToCents 与后端同语义）
+- `utils/queryKeys.ts` 查询键工厂 golden 形状（键形状即缓存契约）
+- `utils/cacheInvalidation.test.ts` 失效域契约（处方/库存/收款域键集钉死）
+- `utils/templateService.ts` 方剂模板（类型守卫校验）
+- `utils/allergy.ts` 过敏关键词解析与冲突检测、`utils/dosage.ts` 默认剂量解析
+- `utils/inventory.ts` 库存聚合与效期状态
+- `pages/` 开处方保存流程（患者外键关联/库存拦截）+ 库存盘点
+- `components/PaymentModal` 收款弹窗（金额校验/预填/整数分提交）
+- `mocks/` 演示模式契约（api ↔ mock ↔ lib.rs **三方对账** + 孤儿命令白名单）与**行为对齐**（帖数扣减/金额重算/不足拦截/精确回扣/配伍双向包含）
 
 ### 代码质量
 
@@ -319,8 +330,8 @@ npx tsc --noEmit   # TypeScript 严格模式 0 错误
 npx eslint src     # 0 错误
 cd src-tauri
 cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-cargo test --lib   # 105 个后端测试
+cargo clippy --lib --tests -- -D warnings
+cargo test --lib   # 114 个后端测试
 ```
 
 ### 软著材料生成
@@ -339,16 +350,27 @@ npm run copyright
 
 1. 在对应业务域文件中定义（`src-tauri/src/commands/<域>.rs`，如收款进
    [payment.rs](src-tauri/src/commands/payment.rs)、库存进
-   [inventory.rs](src-tauri/src/commands/inventory.rs)）：
+   [inventory.rs](src-tauri/src/commands/inventory.rs)）。**约定（v1.19.0 起）**：
+   命令壳只做参数解包 + `state.lock()`，业务逻辑进 `*_impl(&Connection, ...)`
+   可测核心（Tauri 测试无法构造 `State`，impl 即测试接缝）：
 
 ```rust
 #[tauri::command]
 pub fn my_command(arg: String, state: State<'_, DbState>) -> Result<String, String> {
     let conn = state.lock()?;
-    // 业务逻辑
+    my_command_impl(&conn, arg)
+}
+
+/// my_command 的可测核心，供单元测试直接调用
+pub(crate) fn my_command_impl(conn: &Connection, arg: String) -> Result<String, String> {
+    // 业务逻辑（多写操作用 unchecked_transaction）
     Ok("result".to_string())
 }
 ```
+
+涉及库存变动的写操作统一走 [stock_ledger.rs](src-tauri/src/commands/stock_ledger.rs)
+的 `record_stock_change`（流水唯一写入）与 `deduct_stock_fefo`（FEFO 扣减唯一应用），
+**勿手写 `inventory_history` 的 INSERT**（防漏守卫测试会拦截）。
 
 2. 在 [lib.rs](src-tauri/src/lib.rs) 以域全路径注册（tauri 命令宏按定义模块解析）：
 
@@ -371,14 +393,14 @@ const result = await invoke<string>('my_command', { arg: 'value' });
 
 ### 添加数据库迁移
 
-1. 创建 `src-tauri/migrations/018_new_feature.sql`（文件名保持升序）
+1. 创建 `src-tauri/migrations/019_new_feature.sql`（文件名保持升序）
 2. 在 [db.rs](src-tauri/src/db.rs) 的 `MIGRATIONS` 数组注册：
 
 ```rust
 const MIGRATIONS: &[(&str, &str)] = &[
     ("001_init", include_str!("../migrations/001_init.sql")),
     // ...
-    ("010_new_feature", include_str!("../migrations/010_new_feature.sql")),
+    ("019_new_feature", include_str!("../migrations/019_new_feature.sql")),
 ];
 ```
 
@@ -438,6 +460,20 @@ A: `npm run dev` 后用普通浏览器打开 <http://localhost:1420> 即进入�
 
 详见 [CHANGELOG.md](CHANGELOG.md)。
 
+- **v1.23.0**（2026-11-28）：收款弹窗组件化（PaymentModal + MoneyInput）+ 金额解析前后端语义对齐 + UTC 时间口径过滤 helper 收敛
+- **v1.22.0**（2026-11-28）：IPC 三方对账契约（lib.rs ↔ 前端 ↔ mock）+ 演示模式行为对齐（帖数/金额/库存校验/配伍全量 54 对）
+- **v1.21.0**（2026-11-28）：查询键工厂 queryKeys.ts（30 处内联缓存键收敛 + golden 测试）+ 批量导入漏失效修复
+- **v1.20.0**（2026-11-28）：库存账本模块（流水唯一写入 + FEFO 扣减唯一应用 + 防漏守卫测试）
+- **v1.19.0**（2026-11-28）：高风险命令薄壳化 + 18 处模拟测试清零 + 侧栏菜单接入未保存拦截（修复静默丢处方）
+- **v1.18.0**（2026-11-20）：**金额全链路整数分**（迁移 018 重建 6 表 8 金额列，不可逆升级）
+- **v1.17.x**（2026-11-20）：收款与日结完善 + 版本号同步覆盖 lockfile + 文档对齐
+- **v1.16.0**（2026-11-05）：commands.rs 按业务域拆分 + 缓存失效集中化 + 日结半开区间边界统一 + 演示模式契约测试
+- **v1.15.0**（2026-11-01）：协议变更 **MIT → AGPL-3.0** + 收款冲正语义
+- **v1.14.0**（2026-10-30）：应用锁（PIN + 恢复码）+ 备份 DPAPI 加密（默认开启）+ 每日启动自动备份
+- **v1.13.0**（2026-10-27）：时区口径统一（业务日期本地墙上时间 / 审计时间戳 UTC，修复 16:00 后错账）+ 备份还原顺序修复（Windows 文件句柄）
+- **v1.12.x**（2026-10）：安装/更新免管理员权限（currentUser）+ 旧版残留检测引导 + NSIS 安装钩子（文件锁/自定义目录）
+- **v1.11.0**（2026-10-05）：诊所抬头打印 + 复诊一键复用 + 「我的方剂」个人模板 + 拼音码搜药 + 医师开方量 TOP20 + 效期预警天数可配 + 窗口状态记忆
+- **v1.10.0**（2026-10-05）：处方帖数（剂数）+ 煎服法 + 库存页单价行内编辑 + 按分类批量调价
 - **v1.4.0**（2026-09-24）：**数据正确性修复 + 安全加固 + UI/商业功能完善** — 删除处方双重回扣库存修复、时区口径统一、更新包 SHA256 校验 + 下载源白名单 + 安装路径校验、未保存处方拦截、备份提醒、帮助/关于弹窗、浏览器演示模式、深色模式对比度修复、CI 工作流修复（详见 [CHANGELOG.md](CHANGELOG.md)）
 - **v1.3.0**（2026-08-06）：性能调优 + 全局快捷键 + 主题切换 + 方剂模板扩充 + 数据导入导出统一入口
 - **v1.2.0**（2026-08-02）：健壮性增强 + 错误 UI 完善
