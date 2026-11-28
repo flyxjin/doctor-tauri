@@ -49,11 +49,27 @@ interface PaymentRecord {
   void_reason: string;
 }
 
+/** 处方明细的扣减明细（对应后端 prescription_item_batches，删除时精确回扣） */
+interface MockBatchDeduction {
+  batch_id: number;
+  quantity: number;
+  price_cents: number;
+}
+
+/** mock 内部的处方明细：PrescriptionItem + 逐批次扣减明细 */
+type MockPrescriptionItem = PrescriptionItem & { batch_deductions: MockBatchDeduction[] };
+
+/** mock 内部的处方存储形状（PrescriptionWithItems 为扁平扩展，与后端 serde(flatten) 一致） */
+type MockPrescription = PrescriptionWithItems & {
+  created_at: string;
+  items: MockPrescriptionItem[];
+};
+
 interface Db {
   medicines: Medicine[];
   inventory: Inventory[];
   history: InventoryHistory[];
-  prescriptions: (PrescriptionWithItems & { created_at: string })[];
+  prescriptions: MockPrescription[];
   patients: Patient[];
   logs: OperationLog[];
   backups: BackupEntry[];
@@ -119,17 +135,80 @@ const HERB_SEED: [string, string, string, string, string, string, string, string
   ['香附', '莎草根/香附米', '理气药', '平', '辛、微苦、微甘', '肝、脾、三焦经', '疏肝解郁，理气宽中，调经止痛', '肝郁气滞，胸胁胀痛，疝气疼痛，月经不调，乳房胀痛', '煎服', '6-10g', '气虚无滞、阴虚血热者慎用', 0.11],
 ];
 
-// 十八反（简化子集，用于配伍演示）
+// 十八反十九畏禁忌配对（与后端 compatibility.rs INCOMPATIBLE_PAIRS 全量对齐，v1.22.0）
+//
+// 匹配策略同后端：双向包含（药材名包含关键词，或关键词包含药材名且药材名更短），
+// 兼容炮制前后缀（生甘草→甘草）与别名变体（白芍药→芍药）。
 const INCOMPATIBILITY: [string, string, string][] = [
-  ['甘草', '海藻', '十八反：甘草反海藻'],
+  // 十八反 - 甘草反甘遂、大戟、海藻、芫花
   ['甘草', '甘遂', '十八反：甘草反甘遂'],
+  ['甘草', '大戟', '十八反：甘草反大戟'],
+  ['甘草', '海藻', '十八反：甘草反海藻'],
   ['甘草', '芫花', '十八反：甘草反芫花'],
-  ['半夏', '乌头', '十八反：半蒌贝蔹及攻乌'],
-  ['贝母', '乌头', '十八反：半蒌贝蔹及攻乌'],
-  ['人参', '藜芦', '十八反：诸参辛芍叛藜芦'],
-  ['丹参', '藜芦', '十八反：诸参辛芍叛藜芦'],
-  ['白芍', '藜芦', '十八反：诸参辛芍叛藜芦'],
+  // 十八反 - 乌头（川乌、草乌、附子）反贝母、瓜蒌、半夏、白蔹、白及
+  ['乌头', '贝母', '十八反：半蒌贝蔹及攻乌'],
+  ['乌头', '瓜蒌', '十八反：半蒌贝蔹及攻乌'],
+  ['乌头', '半夏', '十八反：半蒌贝蔹及攻乌'],
+  ['乌头', '白蔹', '十八反：半蒌贝蔹及攻乌'],
+  ['乌头', '白及', '十八反：半蒌贝蔹及攻乌'],
+  ['川乌', '贝母', '十八反：半蒌贝蔹及攻乌'],
+  ['川乌', '瓜蒌', '十八反：半蒌贝蔹及攻乌'],
+  ['川乌', '半夏', '十八反：半蒌贝蔹及攻乌'],
+  ['川乌', '白蔹', '十八反：半蒌贝蔹及攻乌'],
+  ['川乌', '白及', '十八反：半蒌贝蔹及攻乌'],
+  ['草乌', '贝母', '十八反：半蒌贝蔹及攻乌'],
+  ['草乌', '瓜蒌', '十八反：半蒌贝蔹及攻乌'],
+  ['草乌', '半夏', '十八反：半蒌贝蔹及攻乌'],
+  ['草乌', '白蔹', '十八反：半蒌贝蔹及攻乌'],
+  ['草乌', '白及', '十八反：半蒌贝蔹及攻乌'],
+  ['附子', '贝母', '十八反：半蒌贝蔹及攻乌'],
+  ['附子', '瓜蒌', '十八反：半蒌贝蔹及攻乌'],
+  ['附子', '半夏', '十八反：半蒌贝蔹及攻乌'],
+  ['附子', '白蔹', '十八反：半蒌贝蔹及攻乌'],
+  ['附子', '白及', '十八反：半蒌贝蔹及攻乌'],
+  // 十八反 - 藜芦反人参、沙参、丹参、玄参、苦参、细辛、芍药
+  ['藜芦', '人参', '十八反：诸参辛芍叛藜芦'],
+  ['藜芦', '沙参', '十八反：诸参辛芍叛藜芦'],
+  ['藜芦', '丹参', '十八反：诸参辛芍叛藜芦'],
+  ['藜芦', '玄参', '十八反：诸参辛芍叛藜芦'],
+  ['藜芦', '苦参', '十八反：诸参辛芍叛藜芦'],
+  ['藜芦', '细辛', '十八反：诸参辛芍叛藜芦'],
+  ['藜芦', '芍药', '十八反：诸参辛芍叛藜芦'],
+  // 芍药/诸参/贝母变体（"白芍".contains("芍药") 为 false，需显式补充，同后端）
+  ['藜芦', '白芍', '十八反：诸参辛芍叛藜芦'],
+  ['藜芦', '赤芍', '十八反：诸参辛芍叛藜芦'],
+  ['藜芦', '党参', '十八反：诸参辛芍叛藜芦（扩展）'],
+  ['藜芦', '西洋参', '十八反：诸参辛芍叛藜芦（扩展）'],
+  ['藜芦', '太子参', '十八反：诸参辛芍叛藜芦（扩展）'],
+  ['乌头', '川贝', '十八反：半蒌贝蔹及攻乌'],
+  ['乌头', '浙贝', '十八反：半蒌贝蔹及攻乌'],
+  ['川乌', '川贝', '十八反：半蒌贝蔹及攻乌'],
+  ['川乌', '浙贝', '十八反：半蒌贝蔹及攻乌'],
+  ['草乌', '川贝', '十八反：半蒌贝蔹及攻乌'],
+  ['草乌', '浙贝', '十八反：半蒌贝蔹及攻乌'],
+  ['附子', '川贝', '十八反：半蒌贝蔹及攻乌'],
+  ['附子', '浙贝', '十八反：半蒌贝蔹及攻乌'],
+  // 十九畏
+  ['硫黄', '朴硝', '十九畏：硫黄畏朴硝'],
+  ['水银', '砒霜', '十九畏：水银畏砒霜'],
+  ['狼毒', '密陀僧', '十九畏：狼毒畏密陀僧'],
+  ['巴豆', '牵牛', '十九畏：巴豆畏牵牛'],
+  ['丁香', '郁金', '十九畏：丁香畏郁金'],
+  ['川乌', '犀角', '十九畏：川乌畏犀角'],
+  ['草乌', '犀角', '十九畏：草乌畏犀角'],
+  ['牙硝', '三棱', '十九畏：牙硝畏三棱'],
+  ['官桂', '石脂', '十九畏：官桂畏石脂'],
+  ['人参', '五灵脂', '十九畏：人参畏五灵脂'],
 ];
+
+/** 配伍名称匹配（双向包含，同后端 compatibility.rs 的 matches 策略） */
+function compatMatches(name: string, keyword: string): boolean {
+  const n = name.trim().toLowerCase();
+  const k = keyword.trim().toLowerCase();
+  if (n.includes(k)) return true;
+  // 反向仅在药材名比关键词短时尝试，避免"参"类过宽匹配（同后端）
+  return n.length < k.length && k.includes(n);
+}
 
 const PATIENT_SEED: [string, string, number, string, string, string][] = [
   ['王秀英', '女', 58, '13872345678', '青霉素过敏', '高血压 8 年'],
@@ -246,7 +325,7 @@ function seedDb(): Db {
   }));
 
   // 近 30 天处方：每天 0-3 张
-  const prescriptions: (PrescriptionWithItems & { created_at: string })[] = [];
+  const prescriptions: MockPrescription[] = [];
   const logs: OperationLog[] = [];
   const payments: PaymentRecord[] = [];
   let prescId = 0;
@@ -261,7 +340,7 @@ function seedDb(): Db {
       const patient = patients[(day + k) % patients.length];
       const itemCount = 6 + ((day + k * 2) % 7);
       const usedIdx = new Set<number>();
-      const items: PrescriptionItem[] = [];
+      const items: MockPrescriptionItem[] = [];
       let total = 0;
       for (let j = 0; j < itemCount; j++) {
         let idx = (day * 5 + k * 3 + j * 7) % medicines.length;
@@ -284,16 +363,21 @@ function seedDb(): Db {
           price_cents: priceCents,
           amount_cents: amountCents,
           batch_id: inv?.id ?? null,
+          // 种子数据无扣减明细（等价后端 009 前老数据），删除走整量回扣路径
+          batch_deductions: [],
         });
       }
       prescriptions.push({
         id: prescId,
+        patient_id: patient.id ?? null,
         patient_name: patient.name!,
         patient_age: patient.age ?? null,
         patient_gender: patient.gender ?? '女',
         diagnosis: DIAGNOSES[(day + k) % DIAGNOSES.length],
         total_amount_cents: total,
         created_by: DOCTORS[(day + k) % DOCTORS.length],
+        dosage_count: 1,
+        usage_method: '水煎服，日一剂，早晚分服',
         created_at: `${daysAgo(day)} ${String(8 + ((k * 3) % 9)).padStart(2, '0')}:${String((k * 17) % 60).padStart(2, '0')}:00`,
         items,
       });
@@ -751,40 +835,76 @@ const handlers: Record<string, Handler> = {
 
   create_prescription: ({ input }) => {
     const inp = input as CreatePrescriptionInput;
+    // 与后端 create_prescription_impl 同口径（v1.22.0 对齐）：
+    // 明细校验 → 帖数 clamp → 不足预检（不做部分扣减）→ FEFO 逐批扣减并记明细
+    // → 服务端重算金额（不信任前端传入）
+    if (!inp.items?.length) throw new Error('处方至少需要一味药材');
+    for (const it of inp.items) {
+      if (it.quantity <= 0) throw new Error(`药材 '${it.medicine_name}' 数量必须大于 0`);
+      if (it.price_cents < 0) throw new Error(`药材 '${it.medicine_name}' 单价不能为负`);
+    }
+    const dosageCount = Math.min(Math.max(Math.trunc(inp.dosage_count ?? 1), 1), 1000);
+
     const id = db.nextId.prescription++;
-    const items = inp.items.map((it) => ({
+    const items: MockPrescriptionItem[] = inp.items.map((it) => ({
       ...it,
       id: db.nextId.item++,
       prescription_id: id,
+      // 服务端重算单帖金额（整数分，一次取整）
+      amount_cents: Math.round(it.quantity * it.price_cents),
+      batch_deductions: [],
     }));
-    // 模拟 FEFO 扣减
+
+    // 不足预检：任一药材总量缺口则整单报错（与后端"不做部分扣减"一致）
+    const EPSILON = 1e-6;
     for (const it of items) {
-      let remaining = it.quantity;
+      const demand = it.quantity * dosageCount;
+      const available = db.inventory
+        .filter((v) => v.medicine_id === it.medicine_id && v.quantity > 0)
+        .reduce((s, v) => s + v.quantity, 0);
+      if (available + EPSILON < demand) {
+        throw new Error(
+          `库存不足：${it.medicine_name} 需要 ${demand}，可用 ${available}，缺口 ${(demand - available).toFixed(3)}`,
+        );
+      }
+    }
+
+    // FEFO 逐批扣减（近效期优先，无效期最后），逐批写流水并记录扣减明细
+    for (const it of items) {
+      let remaining = it.quantity * dosageCount;
       const batches = db.inventory
         .filter((v) => v.medicine_id === it.medicine_id && v.quantity > 0)
-        .sort((a, b) => (a.expiry_date ?? '9999-12-31').localeCompare(b.expiry_date ?? '9999-12-31'));
+        .sort((a, b) => (a.expiry_date || '9999-12-31').localeCompare(b.expiry_date || '9999-12-31'));
       for (const b of batches) {
         if (remaining <= 0) break;
         const deduct = Math.min(b.quantity, remaining);
         b.quantity -= deduct;
         remaining -= deduct;
-        it.batch_id = b.id;
+        it.batch_deductions.push({ batch_id: b.id!, quantity: deduct, price_cents: b.price_cents });
         pushHistory(it.medicine_id, it.medicine_name, '出库', deduct, b.price_cents, b.id!, inp.created_by, '处方出库');
       }
+      // 明细 batch_id 记主要批次（首个扣减批次，用于列表展示参考）
+      it.batch_id = it.batch_deductions[0]?.batch_id ?? null;
     }
+
+    // 总金额服务端重算：Σ(单帖金额) × 帖数
+    const perDoseCents = items.reduce((s, it) => s + it.amount_cents, 0);
     db.prescriptions.push({
       id,
+      patient_id: inp.patient_id ?? null,
       patient_name: inp.patient_name,
       patient_age: inp.patient_age ?? null,
       patient_gender: inp.patient_gender,
       diagnosis: inp.diagnosis,
-      total_amount_cents: inp.total_amount_cents,
+      total_amount_cents: perDoseCents * dosageCount,
       created_by: inp.created_by,
       created_at: now(),
+      dosage_count: dosageCount,
+      usage_method: inp.usage_method ?? '',
       follow_up_days: inp.follow_up_days ?? null,
       items,
     });
-    pushLog('CREATE', 'prescription', id, `创建处方: 患者 ${inp.patient_name}`);
+    pushLog('CREATE', 'prescription', id, `创建处方: 患者 ${inp.patient_name}（${dosageCount} 帖）`);
     return id;
   },
 
@@ -792,11 +912,21 @@ const handlers: Record<string, Handler> = {
     const idx = db.prescriptions.findIndex((p) => p.id === id);
     if (idx < 0) throw new Error(`处方 id=${id} 不存在`);
     const p = db.prescriptions[idx];
-    // 精确回扣
+    // 精确回扣：新数据（有扣减明细）按批次明细逐条回扣；
+    // 种子老数据（无明细）整量回扣到记录批次（与后端 fallback 语义近似）
     for (const it of p.items) {
-      const batch = db.inventory.find((v) => v.id === it.batch_id);
-      if (batch) batch.quantity += it.quantity;
-      pushHistory(it.medicine_id, it.medicine_name, '退库', it.quantity, it.price_cents, it.batch_id ?? 0, '', '删除处方回扣');
+      if (it.batch_deductions.length > 0) {
+        for (const d of it.batch_deductions) {
+          const batch = db.inventory.find((v) => v.id === d.batch_id);
+          if (batch) batch.quantity += d.quantity;
+          pushHistory(it.medicine_id, it.medicine_name, '退库', d.quantity, d.price_cents, d.batch_id, '', '删除处方回扣');
+        }
+      } else {
+        const total = it.quantity * (p.dosage_count ?? 1);
+        const batch = db.inventory.find((v) => v.id === it.batch_id);
+        if (batch) batch.quantity += total;
+        pushHistory(it.medicine_id, it.medicine_name, '退库', total, it.price_cents, it.batch_id ?? 0, '', '删除处方回扣');
+      }
     }
     db.prescriptions.splice(idx, 1);
     pushLog('DELETE', 'prescription', id as number, '删除处方（回扣库存）');
@@ -811,8 +941,11 @@ const handlers: Record<string, Handler> = {
   check_compatibility: ({ medicineNames }) => {
     const names = medicineNames as string[];
     const conflicts: CompatibilityConflict[] = [];
+    // 双向包含匹配（同后端）：处方内任一药材名与规则两端命中即冲突
     for (const [a, b, desc] of INCOMPATIBILITY) {
-      if (names.includes(a) && names.includes(b)) {
+      const hitA = names.some((n) => compatMatches(n, a));
+      const hitB = names.some((n) => compatMatches(n, b));
+      if (hitA && hitB) {
         conflicts.push({ medicine1: a, medicine2: b, description: desc });
       }
     }
@@ -967,13 +1100,19 @@ const handlers: Record<string, Handler> = {
     return null;
   },
 
-  get_patient_statistics: ({ name }) => {
-    const list = db.prescriptions.filter((p) => p.patient_name === name);
+  get_patient_statistics: ({ id, name }) => {
+    // 与后端同口径：优先按 patient_id 关联，patient_id 为空的历史数据回退姓名匹配
+    const list = db.prescriptions.filter(
+      (p) =>
+        (id != null && p.patient_id === id) ||
+        (p.patient_id == null && p.patient_name === name),
+    );
+    const byDate = [...list].sort((a, b) => a.created_at.localeCompare(b.created_at));
     return {
       prescription_count: list.length,
       total_amount_cents: list.reduce((s, p) => s + p.total_amount_cents, 0),
-      first_visit: list.length ? list[list.length - 1].created_at.slice(0, 10) : null,
-      last_visit: list.length ? list[0].created_at.slice(0, 10) : null,
+      first_visit: byDate.length ? byDate[0].created_at.slice(0, 10) : null,
+      last_visit: byDate.length ? byDate[byDate.length - 1].created_at.slice(0, 10) : null,
     };
   },
 
@@ -1389,6 +1528,17 @@ function pushLog(opType: string, targetType: string, targetId: number, details: 
  * 否则浏览器演示模式会在调用时抛"未知命令"——由 tauriMock.contract.test.ts 兜底。
  */
 export const MOCK_COMMAND_NAMES: readonly string[] = Object.keys(handlers);
+
+/**
+ * 供行为测试直调（同步、无 60ms 延迟、无 Promise 包装）。
+ * installTauriMock 的 invoke 与本函数共用同一 handler 表——
+ * 行为测试（tauriMock.behavior.test.ts）经此验证 mock 与后端语义对齐。
+ */
+export function mockInvokeForTest(cmd: string, args: Record<string, unknown> = {}): unknown {
+  const handler = handlers[cmd];
+  if (!handler) throw new Error(`演示模式未实现命令: ${cmd}`);
+  return respondOk(handler(args));
+}
 
 export function installTauriMock(): void {
   const w = window as unknown as {
