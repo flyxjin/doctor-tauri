@@ -2,6 +2,36 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/) 规范。
 
+## [1.23.0] - 2026-11-28 — 收款组件化 + 时间口径 helper（架构评审候选全部收官）
+
+### 修复
+
+- **前端金额解析与后端语义分歧** — `parseYuanToCents` 此前接受负数、拒绝前导 `+`，
+  与 Rust 侧正好相反；现对齐为拒负数、收前导 `+`（金额不存在负值场景）。
+  该工具从零调用变为表单输入边界唯一入口。
+
+### 变更（内部架构）
+
+- **PaymentModal 组件** — 开方页（保存后收款）与历史页（补收/冲正重收）此前各养
+  一份逐字节相同的收款表单（约 300 行，测试覆盖为零）；现收敛为唯一组件：
+  表单 + 0 < 实收 ≤ 应收校验 + recordPayment + invalidatePaymentData 集中失效 +
+  预填（应收额/开方医生）全部内聚，页面只传目标处方。新增组件测试钉住校验、
+  预填与整数分提交。
+- **MoneyInput 组件** — 4 处页面内联 `cents/100` + `Math.round(v*100)` 收敛为
+  value 以分计的受控组件（开方明细单价、库存批次行内编辑、两处收款金额）；
+  money.ts 新增 `yuanToCents`（与后端 yuan_to_cents 同语义）。
+- **`push_audit_day_range`（后端）** — UTC 审计时间戳按本地日半开区间过滤的
+  SQL 片段此前在 inventory/logs 两处逐字复制（v1.13.0 错账事故的口径约定只活在
+  注释里）；现收敛为 mod.rs 唯一 helper（业务日期禁用已在文档注明），
+  经 list_inventory_history / list_operation_logs 直调测试真身验证。
+
+### 验证
+
+- `cargo test`：114 passed；`cargo clippy -D warnings`：0 警告；`cargo fmt --check`：通过；
+- `npx tsc --noEmit`：0 error；`npx eslint src`：0 error；
+- `npx vitest run`：14 个文件 117 passed（含 PaymentModal 组件测试 4 断言）；
+  `vite build`：通过。
+
 ## [1.22.0] - 2026-11-28 — IPC 三方对账 + 演示模式行为对齐
 
 ### 修复（演示模式行为，仅影响浏览器演示 `npm run dev`；生产 Tauri 窗口不受影响）

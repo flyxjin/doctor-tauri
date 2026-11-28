@@ -42,6 +42,8 @@
 | `src/utils/csv.ts` | CSV 转义/解析（RFC4180 引号内换行）+ 公式注入防护 + Excel 行转换 | 前后端防护对齐 |
 | `src/utils/inventory.ts` | 库存聚合与效期状态的**唯一口径**（aggregateInventory/expiryStatus） | |
 | `src/utils/settlementPrint.tsx` | 收款日结单 HTML 生成与打印（诊所抬头 + 三栏汇总） | 动态内容 HTML 转义 |
+| `src/components/PaymentModal.tsx` | 收款弹窗唯一实现（表单 + 0<实收≤应收校验 + recordPayment + 集中失效） | v1.23.0 收敛，组件测试覆盖 |
+| `src/components/MoneyInput.tsx` | 金额输入组件（value 以分计，元↔分换算唯一入口） | v1.23.0 起表单/行内编辑统一使用 |
 | `src/mocks/tauriMock.ts` | 浏览器演示模式的内存数据库（拦截 invoke） | 仅 DEV 生效；契约测试兜底覆盖面 |
 | `src-tauri/src/lib.rs` | 插件/命令注册（域全路径）+ 启动流程（建库→迁移→每日自动备份） | |
 | `src-tauri/src/commands/` | 全部 IPC 命令，按业务域分文件；`mod.rs` 持共享辅助并 re-export，`tests.rs` 跨域单测 | v1.16.0 拆分，新增命令进对应域文件 |
@@ -82,7 +84,10 @@
 - **计算**：`cents_mul(quantity, price_cents)` 做唯一一次四舍五入；总金额服务端重算，
   不信任前端。统计聚合 `CAST(ROUND(SUM(...)) AS INTEGER)`。
 - **边界转换**：CSV 导入导出、表单输入的「元」只在边界用 `yuan_to_cents` /
-  `parseYuanToCents` / `formatCents` 转换，业务链路不再出现元单位的浮点运算。
+  `parseYuanToCents` / `formatCents` 转换，业务链路不再出现元单位的浮点运算；
+  表单输入统一走 [MoneyInput](../src/components/MoneyInput.tsx) 组件（v1.23.0 起，
+  元↔分换算唯一入口，页面不再内联 `*100`/`/100`）；TS 解析规则已与 Rust 同语义
+  （拒负数、收前导 +，v1.23.0 对齐）。
 - **NULL 语义**：`inventory_history` 的价格/金额允许为 NULL（历史无价记录），迁移与查询
   均保留 NULL，不折算为 0。
 - `quantity` / `min_stock` 仍是 `REAL`（克数与阈值，不是金额）。
@@ -145,13 +150,14 @@
 | 层 | 位置 | 覆盖 |
 |----|------|------|
 | 后端 | `commands/tests.rs` | FEFO 顺序/跨批回扣/双重回扣回归/删除回退/导入规则/求和校验/URL 白名单/日期校验/本地业务日期/收款校验与作废冲正/复诊提醒口径/CSV 注入/还原强制校验（缺清单/缺校验值/不匹配/明文与加密往返）/迁移注册防漏。测试全部**直接调用 `*_impl(&Connection)` 真身**（v1.19.0 起，不再复写 SQL 模拟；高风险域 update_stock/adjust_stock/list_* /get_dashboard_data/batch_import/list_prescriptions 已薄壳化） |
+| 后端 | `commands/mod.rs` | `push_audit_day_range`（UTC 审计时间戳按本地日半开区间过滤的唯一片段，v1.23.0；业务日期禁用，经 list_* 直调测试真身验证） |
 | 后端 | `commands/stock_ledger.rs` | 流水 INSERT 集中化防漏守卫（`test_history_insert_is_centralized`，v1.20.0） |
 | 后端 | `security.rs` | PIN 哈希往返与规则、锁定状态机、恢复码流程、setup 防绕过、DPAPI 加解密与篡改 |
 | 后端 | `backup.rs` / `db.rs` | 备份往返（含加密）、保留策略 / 迁移幂等、外键、还原替换 |
 | 后端 | `updater.rs` / `compatibility.rs` | 版本比较与 SHA256 解析 / 十八反十九畏矩阵 |
 | 前端 | `src/**/*.test.ts(x)` 共 97 个 | CSV 往返（引号内换行/注入防护）/ 剂量解析 / 过敏匹配 / 库存聚合 / 模板服务 / 开方保存流程 / 盘点 / **查询键工厂 golden** / **失效域契约** / **演示模式契约（三方对账 + 行为对齐）** |
 
-后端合计 114、前端合计 113。运行：`npm test`（vitest）、`cargo test --lib`；门禁：CI 同时跑 `tsc` / `eslint` / `cargo clippy -D warnings` / `cargo fmt --check`。
+后端合计 114、前端合计 117。运行：`npm test`（vitest）、`cargo test --lib`；门禁：CI 同时跑 `tsc` / `eslint` / `cargo clippy -D warnings` / `cargo fmt --check`。
 
 ## 5. 代码约定
 
@@ -171,4 +177,4 @@
 
 ---
 
-*最后更新：2026-11-28（对应 V1.22.0，后端 114 + 前端 113 测试）*
+*最后更新：2026-11-28（对应 V1.23.0，后端 114 + 前端 117 测试）*
