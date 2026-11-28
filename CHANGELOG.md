@@ -2,6 +2,34 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/) 规范。
 
+## [1.21.0] - 2026-11-28 — 查询键工厂：前端缓存键收敛为唯一来源
+
+### 修复（用户可见）
+
+- **批量导入后库存历史抽屉不刷新** — 原手写失效清单漏了 `inventory-history`，
+  导入写入的流水不会反映到库存页的历史抽屉；改走集中失效后由域函数保证覆盖。
+
+### 变更（内部架构）
+
+- **新增 `utils/queryKeys.ts` 查询键工厂** — 12 个文件 30 处内联 `queryKey` 字面量
+  收敛为按域工厂（域根 `all` + 派生构造器）：键形状变更从"grep 全库手工对齐"变为
+  "改一处工厂"；`['medicines', undefined, undefined, undefined]` 之类的 4 元缺省位
+  键不再靠各页手工复制。
+- **cacheInvalidation 键源切换到工厂** — K 常量表退役，域函数（库存/处方/收款）改为
+  引用工厂域根；新增第四域函数 `invalidateMedicineData`。
+- **golden 形状测试**（`queryKeys.test.ts`，7 断言组）— 键形状就是缓存契约：
+  工厂产物与历史字面量逐元素一致被钉死，nullish 归一与"构造器产物必须是域根延长"
+  的结构性前缀关系由测试保证。
+- 页面内联键全部接线（Prescription/History/Inventory/Patients/MedicineList/Settings/
+  Statistics/Dashboard/BatchImport/App/MainLayout/TemplateSelector）；
+  `useCrudMutations` 的 queryKey 选项同样取自工厂域根。
+
+### 验证
+
+- `npx tsc --noEmit`：0 error；`npx eslint src`：0 error；
+- `npx vitest run`：12 个文件 105 passed（98 + golden 7）；`vite build`：通过；
+- 后端无改动，发版例行门禁同过（cargo test 114 / clippy / fmt）。
+
 ## [1.20.0] - 2026-11-28 — 库存账本模块：流水与扣减收敛为唯一入口
 
 ### 变更（内部架构，无用户可见行为变化）

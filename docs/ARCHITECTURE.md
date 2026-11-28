@@ -37,7 +37,8 @@
 | `src/main.tsx` | QueryClient 全局配置 + 浏览器演示模式安装 | 演示模式见 §4.8 |
 | `src/pages/*` | 9 个页面，antd 组件 + react-query | 单页 300~1100 行 |
 | `src/hooks/*` | useCrudMutations（CRUD 失效模板）/ useCsvExport / useCopyToPrescription | 复制 payload 含 `follow_up_days` |
-| `src/utils/cacheInvalidation.ts` | **缓存集中失效唯一入口**（处方/库存/收款三域函数） | 新增缓存键必须落入某个域前缀 |
+| `src/utils/cacheInvalidation.ts` | **缓存集中失效唯一入口**（处方/库存/收款/主数据四域函数） | 域函数键源取自 queryKeys 工厂 |
+| `src/utils/queryKeys.ts` | **查询键唯一工厂**（按域分组：域根 all + 派生构造器） | 页面 useQuery/fetchQuery 与失效前缀都从这里取键；形状由 golden 测试钉死 |
 | `src/utils/csv.ts` | CSV 转义/解析（RFC4180 引号内换行）+ 公式注入防护 + Excel 行转换 | 前后端防护对齐 |
 | `src/utils/inventory.ts` | 库存聚合与效期状态的**唯一口径**（aggregateInventory/expiryStatus） | |
 | `src/utils/settlementPrint.tsx` | 收款日结单 HTML 生成与打印（诊所抬头 + 三栏汇总） | 动态内容 HTML 转义 |
@@ -126,12 +127,15 @@
 ### 3.9 浏览器演示模式
 `main.tsx`：`import.meta.env.DEV && !('__TAURI_INTERNALS__' in window)` 时动态加载 `src/mocks/tauriMock.ts`，用内存数据库拦截全部 invoke。Tauri 窗口内永不生效；用于 UI 开发与演示。mock 与后端为双实现，**命令覆盖面**由契约测试 `tauriMock.contract.test.ts` 兜底（api 每个命令必须有 mock 实现、且无遗留死命令）。
 
-### 3.10 前端缓存失效约定
+### 3.10 前端缓存键与失效约定
+- **键的唯一来源是 `utils/queryKeys.ts` 工厂**（v1.21.0 起）：每个域提供域根 `all`
+  与派生构造器（构造器产物必须是域根的延长，TanStack 失效按元素前缀匹配）；
+  页面 useQuery/fetchQuery **禁止**内联字面量键，键形状由 `queryKeys.test.ts` golden 钉死；
 - 全局**不设** `placeholderData`；仅三个搜索列表页（History/MedicineList/Patients）显式 `keepPreviousData`；
 - mutation 后**必须**调用 `utils/cacheInvalidation.ts` 的域失效函数
-  （`invalidatePrescriptionData` / `invalidateStockData` / `invalidatePaymentData`），
+  （`invalidatePrescriptionData` / `invalidateStockData` / `invalidatePaymentData` / `invalidateMedicineData`），
   **禁止**在页面手写失效清单——`['prescriptions']` 前缀匹配不到 `['patient-prescriptions', …]`
-  的坑历史上踩过两次，集中化后新增缓存键只需在 cacheInvalidation.ts 落域；
+  的坑历史上踩过两次，集中化后新增缓存键只需在 queryKeys.ts 落键 + cacheInvalidation 落域；
 - 库存聚合口径唯一来源是 `utils/inventory.ts` 的 `aggregateInventory`，勿在页面重写。
 
 ## 4. 测试地图
@@ -143,9 +147,9 @@
 | 后端 | `security.rs` | PIN 哈希往返与规则、锁定状态机、恢复码流程、setup 防绕过、DPAPI 加解密与篡改 |
 | 后端 | `backup.rs` / `db.rs` | 备份往返（含加密）、保留策略 / 迁移幂等、外键、还原替换 |
 | 后端 | `updater.rs` / `compatibility.rs` | 版本比较与 SHA256 解析 / 十八反十九畏矩阵 |
-| 前端 | `src/**/*.test.ts(x)` 共 90 个 | CSV 往返（引号内换行/注入防护）/ 剂量解析 / 过敏匹配 / 库存聚合 / 模板服务 / 开方保存流程 / 盘点 / **演示模式契约** |
+| 前端 | `src/**/*.test.ts(x)` 共 97 个 | CSV 往返（引号内换行/注入防护）/ 剂量解析 / 过敏匹配 / 库存聚合 / 模板服务 / 开方保存流程 / 盘点 / **查询键工厂 golden** / **失效域契约** / **演示模式契约** |
 
-后端合计 114、前端合计 98。运行：`npm test`（vitest）、`cargo test --lib`；门禁：CI 同时跑 `tsc` / `eslint` / `cargo clippy -D warnings` / `cargo fmt --check`。
+后端合计 114、前端合计 105。运行：`npm test`（vitest）、`cargo test --lib`；门禁：CI 同时跑 `tsc` / `eslint` / `cargo clippy -D warnings` / `cargo fmt --check`。
 
 ## 5. 代码约定
 
@@ -165,4 +169,4 @@
 
 ---
 
-*最后更新：2026-11-28（对应 V1.20.0，后端 114 + 前端 98 测试）*
+*最后更新：2026-11-28（对应 V1.21.0，后端 114 + 前端 105 测试）*

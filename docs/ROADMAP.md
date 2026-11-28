@@ -174,7 +174,14 @@
   `BatchDeduction` 自 inventory.rs 原样迁入；处方删除的回扣 helper 留在 prescription.rs
   （属删除处方的业务语义），仅共享流水写入。新增防漏守卫测试
   `test_history_insert_is_centralized`（复贴流水 INSERT 直接触发测试失败，测试 fixture
-  形态不同不受影响）。下一批候选：查询键工厂 / IPC 三方对账 / 收款组件化 / 时间口径 helper
+  形态不同不受影响）。
+- ✅ **查询键工厂 queryKeys.ts**（v1.21.0）— 12 个文件 30 处内联 queryKey 字面量收敛为
+  按域键工厂（域根 all + 派生构造器，构造器产物必须是域根的延长）；页面 useQuery /
+  fetchQuery 与 cacheInvalidation 域函数的键源统一取自工厂，形状由 golden 测试钉死；
+  cacheInvalidation 新增第四域函数 invalidateMedicineData；BatchImport 手写失效清单
+  改走集中失效（顺带修复漏失效的 inventory-history——导入写入的流水此前不会刷新
+  库存历史抽屉）。下一批候选：IPC 三方对账 / 收款组件化 / 时间口径 helper /
+  命令薄壳化余量（medicine/patient/settings 域）
 
 ### 挂起项（按既定结论延后，勿遗忘）
 
