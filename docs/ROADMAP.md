@@ -180,8 +180,16 @@
   fetchQuery 与 cacheInvalidation 域函数的键源统一取自工厂，形状由 golden 测试钉死；
   cacheInvalidation 新增第四域函数 invalidateMedicineData；BatchImport 手写失效清单
   改走集中失效（顺带修复漏失效的 inventory-history——导入写入的流水此前不会刷新
-  库存历史抽屉）。下一批候选：IPC 三方对账 / 收款组件化 / 时间口径 helper /
-  命令薄壳化余量（medicine/patient/settings 域）
+  库存历史抽屉）。
+- ✅ **IPC 三方对账 + mock 行为对齐**（v1.22.0）— 契约测试升级为三方：lib.rs
+  `generate_handler!`（57 命令）为唯一事实，前端包装（54）与 mock 实现都不得超出
+  注册面，3 个孤儿命令（get_medicine/get_patient/get_patient_prescriptions）白名单
+  附理由登记；mock 行为对齐后端语义——create_prescription 补帖数乘法（此前不乘
+  dosage_count）、服务端金额重算、库存不足整单拦截（此前允许负库存）、删除按扣减
+  明细精确回扣（此前只回单批次，跨批扣减会漏回）、get_patient_statistics 收 id、
+  配伍表 8 对子集 → 51 对全量 + 双向包含匹配；新增行为测试
+  tauriMock.behavior.test.ts 钉死语义。演示模式从"假设准确"变为"测试保证"。
+  下一批候选：收款组件化 / 时间口径 helper / 命令薄壳化余量
 
 ### 挂起项（按既定结论延后，勿遗忘）
 

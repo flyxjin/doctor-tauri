@@ -125,7 +125,9 @@
 `check_for_update`（Gitee API，解析 .exe 资产与 .sha256 侧车）→ `is_newer_version`（语义化分段补齐比较）→ `download_update`（**URL 白名单 gitee.com** + 大小校验 + SHA256 校验）→ `install_update`（**路径必须 canonicalize 在 downloads/ 内**）。三层校验是纵深防御：即使 renderer 被注入也无法借 IPC 拉取/执行任意程序。Release 侧由 `.github/workflows/release.yml` 产出 `.sha256` 侧车并可选签名。
 
 ### 3.9 浏览器演示模式
-`main.tsx`：`import.meta.env.DEV && !('__TAURI_INTERNALS__' in window)` 时动态加载 `src/mocks/tauriMock.ts`，用内存数据库拦截全部 invoke。Tauri 窗口内永不生效；用于 UI 开发与演示。mock 与后端为双实现，**命令覆盖面**由契约测试 `tauriMock.contract.test.ts` 兜底（api 每个命令必须有 mock 实现、且无遗留死命令）。
+`main.tsx`：`import.meta.env.DEV && !('__TAURI_INTERNALS__' in window)` 时动态加载 `src/mocks/tauriMock.ts`，用内存数据库拦截全部 invoke。Tauri 窗口内永不生效；用于 UI 开发与演示。mock 与后端为双实现，两层测试兜底：
+- **契约测试** `tauriMock.contract.test.ts`：①api 每个命令必须有 mock 实现、且无遗留死命令；②**三方对账**（v1.22.0）——lib.rs `generate_handler!` 注册清单为唯一事实，前端包装与 mock 实现都不得超出注册面（超面 invoke 在 Tauri 窗口运行时才炸，vitest 测不出）；后端孤儿命令（get_medicine / get_patient / get_patient_prescriptions，前端复用列表接口）须在 ORPHAN_COMMANDS 白名单附理由登记；
+- **行为测试** `tauriMock.behavior.test.ts`：钉住 mock 与后端的关键业务语义一致（开方按单帖×帖数扣减、金额服务端重算、不足不做部分扣减、删除按扣减明细精确回扣、患者统计按 patient_id、配伍双向包含）——mock 的 create_prescription 曾漂移（不乘帖数/允许负库存），v1.22.0 对齐并由测试锁死。
 
 ### 3.10 前端缓存键与失效约定
 - **键的唯一来源是 `utils/queryKeys.ts` 工厂**（v1.21.0 起）：每个域提供域根 `all`
@@ -147,9 +149,9 @@
 | 后端 | `security.rs` | PIN 哈希往返与规则、锁定状态机、恢复码流程、setup 防绕过、DPAPI 加解密与篡改 |
 | 后端 | `backup.rs` / `db.rs` | 备份往返（含加密）、保留策略 / 迁移幂等、外键、还原替换 |
 | 后端 | `updater.rs` / `compatibility.rs` | 版本比较与 SHA256 解析 / 十八反十九畏矩阵 |
-| 前端 | `src/**/*.test.ts(x)` 共 97 个 | CSV 往返（引号内换行/注入防护）/ 剂量解析 / 过敏匹配 / 库存聚合 / 模板服务 / 开方保存流程 / 盘点 / **查询键工厂 golden** / **失效域契约** / **演示模式契约** |
+| 前端 | `src/**/*.test.ts(x)` 共 97 个 | CSV 往返（引号内换行/注入防护）/ 剂量解析 / 过敏匹配 / 库存聚合 / 模板服务 / 开方保存流程 / 盘点 / **查询键工厂 golden** / **失效域契约** / **演示模式契约（三方对账 + 行为对齐）** |
 
-后端合计 114、前端合计 105。运行：`npm test`（vitest）、`cargo test --lib`；门禁：CI 同时跑 `tsc` / `eslint` / `cargo clippy -D warnings` / `cargo fmt --check`。
+后端合计 114、前端合计 113。运行：`npm test`（vitest）、`cargo test --lib`；门禁：CI 同时跑 `tsc` / `eslint` / `cargo clippy -D warnings` / `cargo fmt --check`。
 
 ## 5. 代码约定
 
@@ -169,4 +171,4 @@
 
 ---
 
-*最后更新：2026-11-28（对应 V1.21.0，后端 114 + 前端 105 测试）*
+*最后更新：2026-11-28（对应 V1.22.0，后端 114 + 前端 113 测试）*

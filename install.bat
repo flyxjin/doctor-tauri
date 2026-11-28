@@ -11,7 +11,7 @@ echo ============================================
 echo.
 
 set "INSTALL_DIR=%LOCALAPPDATA%\中药材销售管理系统"
-set "APP_VERSION=1.21.0"
+set "APP_VERSION=1.22.0"
 set "EXE_NAME=medicine-system.exe"
 
 echo [1/4] 创建安装目录...
@@ -34,7 +34,7 @@ powershell -Command "$ws = New-Object -ComObject WScript.Shell; $s = $ws.CreateS
 
 echo [4/4] 写入当前用户卸载信息...
 REM 注册到「安装的应用」（HKCU，仅当前用户，无需管理员）
-powershell -Command "$key = 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\中药材销售管理系统'; New-Item -Path $key -Force | Out-Null; Set-ItemProperty -Path $key -Name 'DisplayName' -Value '中药材销售管理系统'; Set-ItemProperty -Path $key -Name 'DisplayVersion' -Value '1.21.0'; Set-ItemProperty -Path $key -Name 'Publisher' -Value '东方本草'; Set-ItemProperty -Path $key -Name 'InstallLocation' -Value '%INSTALL_DIR%'; Set-ItemProperty -Path $key -Name 'DisplayIcon' -Value '%INSTALL_DIR%\%EXE_NAME%'; Set-ItemProperty -Path $key -Name 'UninstallString' -Value 'cmd /c \"%~dp0uninstall.bat\"'"
+powershell -Command "$key = 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\中药材销售管理系统'; New-Item -Path $key -Force | Out-Null; Set-ItemProperty -Path $key -Name 'DisplayName' -Value '中药材销售管理系统'; Set-ItemProperty -Path $key -Name 'DisplayVersion' -Value '1.22.0'; Set-ItemProperty -Path $key -Name 'Publisher' -Value '东方本草'; Set-ItemProperty -Path $key -Name 'InstallLocation' -Value '%INSTALL_DIR%'; Set-ItemProperty -Path $key -Name 'DisplayIcon' -Value '%INSTALL_DIR%\%EXE_NAME%'; Set-ItemProperty -Path $key -Name 'UninstallString' -Value 'cmd /c \"%~dp0uninstall.bat\"'"
 
 echo.
 echo ============================================

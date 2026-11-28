@@ -2,6 +2,40 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/) 规范。
 
+## [1.22.0] - 2026-11-28 — IPC 三方对账 + 演示模式行为对齐
+
+### 修复（演示模式行为，仅影响浏览器演示 `npm run dev`；生产 Tauri 窗口不受影响）
+
+- **开方扣减不乘帖数** — mock 的 create_prescription 此前只按单帖用量扣库存、
+  不存帖数/用法/患者关联；现与后端同语义：按 单帖用量 × 帖数 扣减并持久化帖数。
+- **金额不重算** — 此前直接采信前端传入总额；现服务端按 Σ(单帖金额) × 帖数 重算。
+- **允许负库存出库** — 此前无充足性校验；现与后端一致：任一药材总量缺口则整单
+  报错（含缺口数字），不做部分扣减。
+- **跨批次扣减漏回** — 此前删除处方只把整量回扣到记录的单一批次（扣减跨批时
+  其余批次库存静默流失）；现按逐批次扣减明细精确回扣（对齐后端 pib 语义）。
+- **get_patient_statistics 忽略 id 参数** — 现与后端同口径：按 patient_id 关联，
+  历史数据回退姓名匹配。
+- **配伍规则子集** — 8 对简化子集 → 51 对全量（十八反 41 + 十九畏 10，与
+  compatibility.rs INCOMPATIBLE_PAIRS 逐条对齐），匹配从精确相等升级为双向包含
+  （"生甘草"命中"甘草"、"白芍药"命中"芍药"）。
+
+### 变更（测试架构）
+
+- **契约测试升级为三方对账** — lib.rs `generate_handler!`（57 命令）为唯一事实：
+  前端包装（54）与 mock 实现都不得超出注册面（超面 invoke 在 Tauri 窗口运行时才
+  报错，vitest/演示模式均测不出）；3 个孤儿命令（get_medicine / get_patient /
+  get_patient_prescriptions，前端复用列表接口）在 ORPHAN_COMMANDS 白名单附理由
+  登记，白名单自身的准确性也由测试校验。
+- **新增行为测试** `tauriMock.behavior.test.ts` — 钉住 mock 与后端关键业务语义：
+  帖数扣减、金额重算、不足拦截、精确回扣、id 关联统计、双向包含配伍；
+  mock 新增 `mockInvokeForTest` 测试直调入口（同步、共享 handler 表）。
+
+### 验证
+
+- `npx tsc --noEmit`：0 error；`npx eslint src`：0 error；
+- `npx vitest run`：13 个文件 113 passed（含契约 6 断言 + 行为 4 断言）；
+- 后端无改动，例行门禁同过（cargo test 114 / clippy / fmt）；`vite build` 通过。
+
 ## [1.21.0] - 2026-11-28 — 查询键工厂：前端缓存键收敛为唯一来源
 
 ### 修复（用户可见）
