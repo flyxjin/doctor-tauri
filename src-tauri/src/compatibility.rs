@@ -109,10 +109,7 @@ fn matches(name: &str, keyword: &str) -> bool {
     }
     // 反向：关键词包含药材名；按字符计长并要求 >=2 字符，杜绝单字误报
     let n_chars = n.chars().count();
-    if n_chars >= 2 && n_chars < k.chars().count() && k.contains(&n) {
-        return true;
-    }
-    false
+    n_chars >= 2 && n_chars < k.chars().count() && k.contains(&n)
 }
 
 /// 判断两味药是否构成配伍禁忌
