@@ -73,6 +73,11 @@ jobs:
       - name: 安装前端依赖
         run: npm ci
 
+      # copyright-output/ 被 .gitignore 忽略，干净检出时不存在；
+      # 先生成鉴别材料 HTML，供下一步校验其中的版本页眉锚点。
+      - name: 生成软著鉴别材料（供版本锚点校验）
+        run: npm run copyright
+
       - name: 版本漂移门禁（package.json ↔ 代码/文档/鉴别材料）
         run: node scripts/sync-version.mjs --check
 
