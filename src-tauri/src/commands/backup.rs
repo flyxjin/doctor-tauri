@@ -149,7 +149,7 @@ pub fn restore_backup(
     // 还原前自动备份当前库：还原是破坏性操作，必须留一份可回退的副本。
     // 备份失败则中止还原（宁可不还原，也不能没有退路）。
     // create_backup_file 内部会先 checkpoint(FULL)，因此不再单独 checkpoint。
-    {
+    let pre_restore_path = {
         let stem = format!(
             "medicine_system_pre_restore_{}",
             chrono::Local::now().format("%Y%m%d_%H%M%S")
@@ -158,9 +158,11 @@ pub fn restore_backup(
         let encrypt = crate::security::backup_encryption_enabled(&conn)?;
         crate::backup::create_backup_file(&conn, &app_data_dir, &stem, encrypt)
             .map_err(|e| format!("还原前自动备份失败，已中止还原: {e}"))?;
-    }
+        // 校验退路真的可用（.db 非空 + 清单合法）后才允许覆盖当前库
+        validate_pre_restore_pair(&app_data_dir, &stem)?
+    };
 
-    restore_backup_impl(&src, &db_path, &state)?;
+    restore_backup_impl_with_rollback(&src, &db_path, &state, Some(&pre_restore_path))?;
 
     let conn = state.lock()?;
     log_operation(
@@ -174,6 +176,35 @@ pub fn restore_backup(
     Ok(())
 }
 
+/// 校验还原前安全副本确实可用：.db 非空且配套清单合法，否则中止还原
+fn validate_pre_restore_pair(
+    app_data_dir: &std::path::Path,
+    stem: &str,
+) -> Result<PathBuf, String> {
+    let dir = app_data_dir.join("backups");
+    let db = dir.join(format!("{stem}.db"));
+    let manifest = dir.join(format!("{stem}.json"));
+    let size = std::fs::metadata(&db)
+        .map(|m| m.len())
+        .map_err(|e| format!("还原前备份文件不可读（{}）: {e}", db.display()))?;
+    if size == 0 {
+        return Err(format!(
+            "还原前备份文件为空（{}），已中止还原",
+            db.display()
+        ));
+    }
+    let text = std::fs::read_to_string(&manifest)
+        .map_err(|e| format!("还原前备份清单不可读（{}）: {e}", manifest.display()))?;
+    let value: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| format!("还原前备份清单解析失败: {e}"))?;
+    value["checksum"]
+        .as_str()
+        .or_else(|| value["md5"].as_str())
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| "还原前备份清单缺少校验值，已中止还原".to_string())?;
+    Ok(db)
+}
+
 /// 还原核心（供命令与单测共用）：强制清单校验 → 加密备份解密 → 原子替换 → 补跑迁移
 ///
 /// 校验规则（v1.14.0 收紧）：
@@ -181,11 +212,57 @@ pub fn restore_backup(
 /// - 清单**必须**包含校验值，缺校验值直接拒绝；
 /// - `encrypted: true` 的备份先经 DPAPI 解密为明文写入临时文件，再按清单 checksum
 ///   （明文 SHA256）校验——换电脑/换 Windows 账户时解密失败并给出明确提示。
+///
+/// 仅测试使用：生产命令 `restore_backup` 走带 pre_restore 回滚的
+/// `restore_backup_impl_with_rollback`，此处保留无回滚包装供单测直接验证核心校验。
+#[cfg(test)]
 pub(crate) fn restore_backup_impl(
     src: &Path,
     db_path: &Path,
     state: &DbState,
 ) -> Result<(), String> {
+    restore_backup_impl_with_rollback(src, db_path, state, None)
+}
+
+/// 带 pre_restore 回退路径的还原核心：
+/// 校验清单 → 解密 → 校验 → 原子替换 → 补跑迁移；
+/// 若迁移失败，自动用 pre_restore 再还原一次，避免数据库停在"文件已替换但 schema 未升级"的不可用状态。
+pub(crate) fn restore_backup_impl_with_rollback(
+    src: &Path,
+    db_path: &Path,
+    state: &DbState,
+    pre_restore: Option<&Path>,
+) -> Result<(), String> {
+    stage_and_replace_backup(src, db_path, state)?;
+
+    if let Err(mig_err) = state.run_migrations() {
+        if let Some(pre) = pre_restore.filter(|p| p.exists()) {
+            eprintln!(
+                "[backup] 还原后迁移失败，尝试回退到 pre_restore: {}",
+                pre.display()
+            );
+            return match stage_and_replace_backup(pre, db_path, state)
+                .and_then(|_| state.run_migrations())
+            {
+                Ok(()) => Err(format!(
+                    "还原后升级数据库结构失败，已自动回退到还原前状态（{}）：{mig_err}",
+                    pre.display()
+                )),
+                Err(back_err) => Err(format!(
+                    "还原后升级失败：{mig_err}；自动回退到 pre_restore（{}）也失败：{back_err}。请手动用该备份文件还原。",
+                    pre.display()
+                )),
+            };
+        }
+        return Err(format!(
+            "还原成功但升级数据库结构失败，请用 backups 目录中的 pre_restore 备份回退: {mig_err}"
+        ));
+    }
+    Ok(())
+}
+
+/// 校验 + 原子替换（不含迁移），供正常还原与迁移失败回退共用
+fn stage_and_replace_backup(src: &Path, db_path: &Path, state: &DbState) -> Result<(), String> {
     let manifest_path = src.with_extension("json");
     if !manifest_path.exists() {
         return Err(format!(
@@ -242,12 +319,6 @@ pub(crate) fn restore_backup_impl(
         let _ = std::fs::remove_file(&tmp_path);
         return Err(format!("还原失败（当前数据未受影响）: {e}"));
     }
-
-    // 恢复的备份 schema 可能落后于当前代码（如 008/009 迁移前的备份），
-    // 必须立即补跑迁移（幂等），否则后续 SQL 会因缺表/缺列全部失败
-    state.run_migrations().map_err(|e| {
-        format!("还原成功但升级数据库结构失败，请用 backups 目录中的 pre_restore 备份回退: {e}")
-    })?;
 
     Ok(())
 }

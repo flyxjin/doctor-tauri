@@ -77,6 +77,11 @@ export interface PrescriptionItem {
 
 export interface CreatePrescriptionInput extends Prescription {
   items: PrescriptionItem[];
+  /**
+   * 配伍禁忌/过敏冲突的强制二次确认标记（后端 Option<bool>）。
+   * 存在冲突时前端必须弹窗让用户勾选复核并传 true，否则后端拒绝保存。
+   */
+  force_confirm?: boolean | null;
 }
 
 export interface PrescriptionWithItems extends Prescription {

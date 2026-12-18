@@ -36,6 +36,9 @@ export function invalidatePrescriptionData(qc: QueryClient): void {
   qc.invalidateQueries({ queryKey: queryKeys.patientRecent.all });
   qc.invalidateQueries({ queryKey: queryKeys.patientStatistics.all });
   qc.invalidateQueries({ queryKey: queryKeys.doctorStats.all });
+  // 删除处方会把对应收款记录改为 void（不再物理删除），日结金额/笔数随之变化；
+  // 若不失效此键，30 秒缓存窗口内再次打开日结会看到旧金额（H1）
+  qc.invalidateQueries({ queryKey: queryKeys.dailySettlement.all });
   qc.invalidateQueries({ queryKey: queryKeys.statistics.all });
   qc.invalidateQueries({ queryKey: queryKeys.dashboard });
   invalidateStockData(qc);

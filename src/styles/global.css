@@ -22,7 +22,7 @@
   /* 文字色系：slate 层次 */
   --text-color: #0F172A;
   --text-secondary: #475569;
-  --text-muted: #94A3B8;
+  --text-muted: #64748B; /* 白底约 4.76:1，满足 WCAG AA 正文对比度 */
   --text-inverse: #FFFFFF;
 
   /* 边框与分割 */
@@ -79,7 +79,7 @@
   /* 文字色系 */
   --text-color: #E6EDF3;
   --text-secondary: #9BA8B7;
-  --text-muted: #64748B;
+  --text-muted: #94A3B8; /* #151B23 底约 6.6:1，深色模式次要文字同样达 AA */
   --text-inverse: #FFFFFF;
 
   /* 边框与分割 */

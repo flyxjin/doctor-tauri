@@ -5,6 +5,7 @@ import {
   App,
   AutoComplete,
   Button,
+  Checkbox,
   DatePicker,
   Divider,
   Form,
@@ -40,7 +41,7 @@ import MoneyInput from '@/components/MoneyInput';
 import { printHtmlInIframe } from '@/utils/print';
 import { invalidatePrescriptionData } from '@/utils/cacheInvalidation';
 import { formatError } from '@/utils/formatError';
-import { aggregateInventory } from '@/utils/inventory';
+import { aggregateInventory, expiryStatus } from '@/utils/inventory';
 import { checkAllergy } from '@/utils/allergy';
 import { parseDefaultDosage } from '@/utils/dosage';
 import { setUnsavedChanges } from '@/utils/unsavedGuard';
@@ -51,6 +52,14 @@ import type { PrescriptionTemplate } from '@/services/templateService';
 import { PRESCRIPTION_COPY_KEY } from '@/constants/prescription';
 
 const { Title, Paragraph, Text } = Typography;
+
+/** 帖数统一 clamp（提交校验、金额、库存预检、表格提示共用同一口径） */
+const clampDosageCount = (value: unknown): number =>
+  Math.min(999, Math.max(1, Math.round(Number(value) || 1)));
+
+/** 表头字段是否有内容（用于未保存脏标记，含只改表头未加药材的场景） */
+const hasText = (value: unknown): boolean =>
+  value !== undefined && value !== null && String(value).trim() !== '';
 
 interface PatientForm {
   patient_name: string;
@@ -69,18 +78,39 @@ export default function PrescriptionPage() {
   const { message, modal } = App.useApp();
   const [form] = Form.useForm<PatientForm>();
 
+  // 表头字段监听集中在此：脏标记、金额与库存校验共用，避免页面下方重复 useWatch
+  const patientNameWatch = Form.useWatch('patient_name', form);
+  const patientAgeWatch = Form.useWatch('patient_age', form);
+  const patientGenderWatch = Form.useWatch('patient_gender', form);
+  const diagnosisWatch = Form.useWatch('diagnosis', form);
+  const usageMethodWatch = Form.useWatch('usage_method', form);
+  const followUpDaysWatch = Form.useWatch('follow_up_days', form);
+  const createdByWatch = Form.useWatch('created_by', form);
+  const rawDosageCount = Form.useWatch('dosage_count', form) ?? 1;
+  const hasHeaderContent =
+    hasText(patientNameWatch) ||
+    hasText(patientAgeWatch) ||
+    hasText(patientGenderWatch) ||
+    hasText(diagnosisWatch) ||
+    hasText(usageMethodWatch) ||
+    hasText(createdByWatch) ||
+    (followUpDaysWatch !== undefined && followUpDaysWatch !== null) ||
+    rawDosageCount !== 1;
+
   const [keyword, setKeyword] = useState('');
   const [items, setItems] = useState<PrescriptionItem[]>([]);
   const [createdDate, setCreatedDate] = useState<dayjs.Dayjs>(dayjs());
 
-  // 未保存脏标记：供全局快捷键跳转前拦截确认，避免误触丢失已录入处方
+  // 未保存脏标记：明细或任一表头字段有内容时都要拦截，避免只改表头切页被静默丢弃
   useEffect(() => {
-    setUnsavedChanges(items.length > 0);
+    setUnsavedChanges(items.length > 0 || hasHeaderContent);
     return () => setUnsavedChanges(false);
-  }, [items.length]);
+  }, [items.length, hasHeaderContent]);
   const [lastCreatedId, setLastCreatedId] = useState<number | null>(null);
   const [printing, setPrinting] = useState(false);
   const [templateOpen, setTemplateOpen] = useState(false);
+  const [forceConfirmOpen, setForceConfirmOpen] = useState(false);
+  const [forceAcknowledged, setForceAcknowledged] = useState(false);
   // 当前选中患者的过敏史（用于开方时过敏预警）
   const [patientAllergy, setPatientAllergy] = useState<string | null>(null);
 
@@ -108,6 +138,14 @@ export default function PrescriptionPage() {
 
   // 库存按药材聚合（一药多批后取总量与首批次价格/单位）
   const inventoryMap = useMemo(() => aggregateInventory(inventory ?? []), [inventory]);
+  // FEFO 一致性：过期批次不可开方，库存提示只累加未过期批次（与后端 FEFO 排除过期批次一致）
+  const usableInventoryMap = useMemo(
+    () =>
+      aggregateInventory(
+        (inventory ?? []).filter((i) => expiryStatus(i.expiry_date) !== 'expired'),
+      ),
+    [inventory],
+  );
 
   // 拼音码索引：药材名 → 全拼 / 首字母（如 甘草 → gancao / gc）
   const medicinePinyin = useMemo(() => {
@@ -280,13 +318,18 @@ export default function PrescriptionPage() {
     queryFn: () => checkCompatibility(names),
     enabled: names.length >= 2,
   });
+  // 处方内容或冲突集合变化后，之前的复核勾选作废，必须重新确认
+  useEffect(() => {
+    setForceAcknowledged(false);
+    setForceConfirmOpen(false);
+  }, [items, patientAllergy, conflicts, allergyConflicts]);
 
   const totalAmountCents = useMemo(
     () => items.reduce((sum, i) => sum + i.amount_cents, 0),
     [items],
   );
-  // 帖数联动：合计金额与库存校验均按 单帖用量 × 帖数 计算
-  const dosageCount = Form.useWatch('dosage_count', form) ?? 1;
+  // 帖数联动：合计金额、库存预检与表格库存提示均按 clamp 后的 单帖用量 × 帖数 计算
+  const dosageCount = clampDosageCount(rawDosageCount);
 
   const createMutation = useMutation({
     mutationFn: createPrescription,
@@ -460,8 +503,7 @@ export default function PrescriptionPage() {
     return matches.length === 1 ? matches[0].id ?? null : null;
   };
 
-  // 复诊动线：患者姓名与档案唯一匹配时，取其最近 3 张处方供一键载入
-  const patientNameWatch = Form.useWatch('patient_name', form);
+  // 复诊动线：患者姓名与档案唯一匹配时，取其最近 3 张处方供一键载入。
   // 重名患者提示：唯一匹配才建立档案外键关联，重名时静默降级为仅姓名关联——
   // 把这一降级显式提示给开方者，避免"以为关联了档案"的错觉（v1.15.0）
   const dupPatientCount = useMemo(() => {
@@ -469,9 +511,7 @@ export default function PrescriptionPage() {
     if (!n) return 0;
     return (patients ?? []).filter((p) => p.name === n).length;
   }, [patientNameWatch, patients]);
-  const diagnosisWatch = Form.useWatch('diagnosis', form);
-  // 煎服法（用法）单独监听：另存为我的方剂时写入模板 description，避免与主治混淆
-  const usageMethodWatch = Form.useWatch('usage_method', form);
+  // diagnosisWatch / usageMethodWatch 已在页面顶部集中监听（另存模板 description 用）
   const recentPrescriptions = useQuery({
     queryKey: queryKeys.patientRecent.recent(patientNameWatch),
     queryFn: async () => {
@@ -559,6 +599,37 @@ export default function PrescriptionPage() {
     saveTplMutation.mutate({ name });
   };
 
+  /** 真正落库：forceConfirm 仅在冲突已复核后为 true，无冲突时不带该字段 */
+  const performSubmit = async (forceConfirm: boolean) => {
+    // 防重入：快捷键/按钮连点时避免重复创建处方
+    if (createMutation.isPending) return;
+    try {
+      const values = await form.validateFields();
+      // 帖数统一 clamp：dosage_count 与 total_amount_cents 取同一个值，
+      // 收款弹窗预填金额才与后端重算结果一致（M3）
+      const finalDosage = clampDosageCount(values.dosage_count);
+      createMutation.mutate({
+        id: null,
+        patient_id: resolvePatientId(values.patient_name ?? ''),
+        patient_name: values.patient_name ?? '',
+        patient_age: values.patient_age ?? null,
+        patient_gender: values.patient_gender ?? '',
+        diagnosis: values.diagnosis ?? '',
+        dosage_count: finalDosage,
+        usage_method: (values.usage_method ?? '').trim(),
+        follow_up_days: values.follow_up_days ?? null,
+        total_amount_cents: totalAmountCents * finalDosage,
+        created_by: values.created_by ?? '',
+        created_at: createdDate.format('YYYY-MM-DD HH:mm:ss'),
+        items,
+        // 无冲突时不带字段；有冲突且已勾选复核才传 true（后端强制确认契约）
+        ...(forceConfirm ? { force_confirm: true } : {}),
+      });
+    } catch {
+      // 表单校验失败
+    }
+  };
+
   const handleSubmit = async () => {
     // 防重入：快捷键/按钮连点时避免重复创建处方
     if (createMutation.isPending) return;
@@ -584,18 +655,17 @@ export default function PrescriptionPage() {
         message.destroy('inv-loading');
       }
     }
-    // 构建 inventoryMap（按药材聚合跨批次总库存）
-    const invMap = new Map<number, number>();
-    invData?.forEach((i) => {
-      invMap.set(i.medicine_id, (invMap.get(i.medicine_id) ?? 0) + i.quantity);
-    });
-    // 库存预校验：检查每味药跨批次总库存是否足够（按 单帖用量 × 帖数，FEFO 会跨批次扣减）
+    // 库存预检只累加未过期批次：与后端 FEFO（排除过期批次）保持一致，
+    // 避免"前端说够、后端扣减失败"
+    const usableMap = aggregateInventory(
+      (invData ?? []).filter((i) => expiryStatus(i.expiry_date) !== 'expired'),
+    );
     const insufficient = items
       .map((i) => {
-        const totalQty = invMap.get(i.medicine_id) ?? 0;
+        const totalQty = usableMap.get(i.medicine_id)?.totalQty ?? 0;
         const demand = i.quantity * dosageCount;
         return totalQty < demand
-          ? `${i.medicine_name}(需${demand}${i.unit}，库存${totalQty}${i.unit})`
+          ? `${i.medicine_name}(需${demand}${i.unit}，可用${totalQty}${i.unit})`
           : null;
       })
       .filter((s): s is string => s !== null);
@@ -603,26 +673,14 @@ export default function PrescriptionPage() {
       message.error(`库存不足：${insufficient.join('、')}`);
       return;
     }
-    try {
-      const values = await form.validateFields();
-      createMutation.mutate({
-        id: null,
-        patient_id: resolvePatientId(values.patient_name ?? ''),
-        patient_name: values.patient_name ?? '',
-        patient_age: values.patient_age ?? null,
-        patient_gender: values.patient_gender ?? '',
-        diagnosis: values.diagnosis ?? '',
-        dosage_count: Math.min(999, Math.max(1, Math.round(values.dosage_count ?? 1))),
-        usage_method: (values.usage_method ?? '').trim(),
-        follow_up_days: values.follow_up_days ?? null,
-        total_amount_cents: totalAmountCents * dosageCount,
-        created_by: values.created_by ?? '',
-        created_at: createdDate.format('YYYY-MM-DD HH:mm:ss'),
-        items,
-      });
-    } catch {
-      // 表单校验失败
+    // 配伍禁忌/过敏冲突：必须弹出强制二次确认，勾选复核后才允许带 force_confirm 提交
+    const hasConflicts = (conflicts?.length ?? 0) > 0 || allergyConflicts.length > 0;
+    if (hasConflicts && !forceAcknowledged) {
+      setForceConfirmOpen(true);
+      return;
     }
+    setForceConfirmOpen(false);
+    await performSubmit(hasConflicts);
   };
 
   // Ctrl+S 保存处方：用 ref 始终指向最新 handleSubmit，
@@ -649,9 +707,11 @@ export default function PrescriptionPage() {
       key: 'medicine_name',
       width: 140,
       render: (name: string, r) => {
-        const stock = inventoryMap.get(r.medicine_id);
+        // 与提交校验同口径：未过期批次可用量 vs 单帖用量 × 帖数
+        const stock = usableInventoryMap.get(r.medicine_id);
         const totalQty = stock?.totalQty ?? 0;
-        const insufficient = totalQty < r.quantity;
+        const demand = r.quantity * dosageCount;
+        const insufficient = totalQty < demand;
         return (
           <div>
             <div>{name}</div>
@@ -659,7 +719,7 @@ export default function PrescriptionPage() {
               {totalQty > 0 ? (
                 // 使用 CSS 变量，深色主题下保持可读对比度
                 <span style={{ color: insufficient ? 'var(--danger-color)' : 'var(--text-muted)' }}>
-                  库存 {totalQty}{r.unit}
+                  库存 {totalQty}{r.unit} / 需 {demand}{r.unit}
                   {insufficient && ' · 不足'}
                 </span>
               ) : (
@@ -1051,6 +1111,49 @@ export default function PrescriptionPage() {
           </div>
         </div>
       </div>
+
+      {/* 配伍/过敏冲突强制二次确认：必须勾选复核后才允许带 force_confirm=true 保存 */}
+      <Modal
+        title="配伍禁忌 / 过敏冲突强制复核"
+        open={forceConfirmOpen}
+        onCancel={() => {
+          setForceConfirmOpen(false);
+          setForceAcknowledged(false);
+        }}
+        onOk={() => {
+          setForceConfirmOpen(false);
+          void performSubmit(true);
+        }}
+        okText="已复核，仍然保存"
+        okButtonProps={{ disabled: !forceAcknowledged, danger: true }}
+        cancelText="返回修改处方"
+        width={560}
+      >
+        <Alert
+          type="error"
+          showIcon
+          message="当前处方存在以下风险，继续保存将被记录为强制确认"
+          description={
+            <ul style={{ margin: 0, paddingLeft: 18 }}>
+              {(conflicts ?? []).map((c, i) => (
+                <li key={`compat-${i}`}>配伍禁忌：{c.description}</li>
+              ))}
+              {allergyConflicts.map((c, i) => (
+                <li key={`allergy-${i}`}>
+                  过敏冲突：{c.medicine_name} — 患者对「{c.allergen}」过敏
+                </li>
+              ))}
+            </ul>
+          }
+        />
+        <Checkbox
+          checked={forceAcknowledged}
+          onChange={(e) => setForceAcknowledged(e.target.checked)}
+          style={{ marginTop: 12 }}
+        >
+          我已逐项复核以上配伍禁忌/过敏冲突，确认仍要保存此处方
+        </Checkbox>
+      </Modal>
 
       {/* 另存为我的方剂弹窗 */}
       <Modal

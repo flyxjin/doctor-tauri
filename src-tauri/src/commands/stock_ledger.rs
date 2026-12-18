@@ -54,6 +54,7 @@ pub(crate) fn record_stock_change(tx: &Connection, c: &StockChangeRecord) -> Res
 }
 
 /// FEFO 单批次的扣减计划（`select_batches_fefo` 的返回行）
+#[derive(Debug)]
 pub(crate) struct BatchDeduction {
     pub(crate) batch_id: i64,
     /// 扣减前该批次的当前库存
@@ -66,7 +67,7 @@ pub(crate) struct BatchDeduction {
     pub(crate) batch_no: String,
 }
 
-/// FEFO 批次选择：近效期优先出库，无效期的最后出库
+/// FEFO 批次选择：近效期优先出库，无效期的最后出库；已过期批次排除（应走报损）
 pub(crate) fn select_batches_fefo(
     tx: &Connection,
     medicine_id: i64,
@@ -76,6 +77,7 @@ pub(crate) fn select_batches_fefo(
         .prepare(
             "SELECT id, batch_no, quantity, price_cents, unit FROM inventory
              WHERE medicine_id=?1 AND quantity > 0
+               AND (expiry_date IS NULL OR expiry_date = '' OR date(expiry_date) >= date('now','localtime'))
              ORDER BY
                 CASE WHEN expiry_date IS NULL OR expiry_date = '' THEN 1 ELSE 0 END,
                 expiry_date ASC,
@@ -96,11 +98,13 @@ pub(crate) fn select_batches_fefo(
 
     let mut result = Vec::new();
     let mut remaining = needed;
+    let mut has_usable_batch = false;
     for r in rows {
         let (batch_id, batch_no, qty, price_cents, unit) = r.map_err(|e| e.to_string())?;
         if remaining <= 0.0 {
             break;
         }
+        has_usable_batch = true;
         let deduct = if qty >= remaining { remaining } else { qty };
         result.push(BatchDeduction {
             batch_id,
@@ -115,6 +119,12 @@ pub(crate) fn select_batches_fefo(
     // 浮点容差：1e-6 足过克/个单位的最小精度，避免浮点累加残值误判库存不足
     const STOCK_EPSILON: f64 = 1e-6;
     if remaining > STOCK_EPSILON {
+        if !has_usable_batch {
+            // 没有任何可用批次（典型场景：库存全已过期），不得静默少扣
+            return Err(format!(
+                "无可用批次（库存可能已过期或不足）：需要 {needed}，可用 0"
+            ));
+        }
         let available = needed - remaining;
         return Err(format!(
             "库存不足：需要 {needed}，可用 {available}，缺口 {remaining}"
@@ -196,5 +206,50 @@ mod ledger_guards {
             offenders.is_empty(),
             "库存流水 INSERT 只允许经 stock_ledger::record_stock_change，越界文件: {offenders:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod fefo_safety_tests {
+    use super::*;
+    use crate::db::DbState;
+    use std::path::Path;
+
+    fn seed_batch(
+        conn: &Connection,
+        mid: i64,
+        batch_no: &str,
+        expiry: Option<&str>,
+        qty: f64,
+    ) -> i64 {
+        conn.execute(
+            "INSERT INTO inventory (medicine_id, batch_no, expiry_date, quantity, unit, price_cents, min_stock) VALUES (?1,?2,?3,?4,'g',100,0)",
+            params![mid, batch_no, expiry, qty],
+        )
+        .expect("插入测试批次失败");
+        conn.last_insert_rowid()
+    }
+
+    #[test]
+    fn test_fefo_excludes_expired_batch_and_reports_empty() {
+        let db = DbState::new(Path::new(":memory:")).expect("打开内存库失败");
+        db.run_migrations().expect("执行迁移失败");
+        let conn = db.lock().unwrap();
+        conn.execute("INSERT INTO medicines (name) VALUES ('FEFO安全测试')", [])
+            .expect("插入药材失败");
+        let mid = conn.last_insert_rowid();
+        let expired = seed_batch(&conn, mid, "过期批", Some("2020-01-01"), 100.0);
+        let valid = seed_batch(&conn, mid, "有效批", Some("2099-01-01"), 10.0);
+
+        let plan = select_batches_fefo(&conn, mid, 10.0).expect("FEFO 应成功");
+        assert_eq!(plan.len(), 1, "只应扣有效批次");
+        assert_eq!(plan[0].batch_id, valid);
+        assert_ne!(plan[0].batch_id, expired, "过期批次不得发药");
+
+        // 全部批次过期 / 无可用批次时必须明确报错，不能静默少扣
+        conn.execute("DELETE FROM inventory WHERE id=?1", params![valid])
+            .expect("删除测试批次失败");
+        let err = select_batches_fefo(&conn, mid, 1.0).unwrap_err();
+        assert!(err.contains("无可用批次"), "错误信息: {err}");
     }
 }

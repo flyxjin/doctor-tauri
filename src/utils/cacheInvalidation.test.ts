@@ -29,7 +29,7 @@ describe('缓存集中失效契约', () => {
     );
   });
 
-  it('处方域：含患者视图派生键（patient-prescriptions / patient-recent / patient-statistics）', () => {
+  it('处方域：含患者视图派生键与日结（删除处方会把收款改 void，日结必须失效）', () => {
     const { client, invalidated } = stubClient();
     invalidatePrescriptionData(client);
     const keys = new Set(invalidated);
@@ -40,6 +40,7 @@ describe('缓存集中失效契约', () => {
       'patient-recent',
       'patient-statistics',
       'doctor-stats',
+      'daily-settlement',
       'statistics',
       'dashboard',
       'inventory',

@@ -41,6 +41,7 @@ export default function BatchImportPage() {
   const [fileName, setFileName] = useState<string>('');
   const [progress, setProgress] = useState<number>(0);
   const [importing, setImporting] = useState(false);
+  const [importFailed, setImportFailed] = useState(false);
   const [result, setResult] = useState<BatchImportResult | null>(null);
 
   const importMutation = useMutation({
@@ -53,10 +54,14 @@ export default function BatchImportPage() {
       invalidateStockData(queryClient);
       setResult(data);
     },
-    onError: (e: unknown) => message.error(formatError(e)),
+    onError: (e: unknown) => {
+      setImportFailed(true);
+      message.error(formatError(e));
+    },
     onSettled: () => {
       setImporting(false);
-      setProgress(100);
+      // invoke reject 时不能显示 100% 成功，保留失败前的进度并标记为异常
+      if (!importFailed) setProgress(100);
     },
   });
 
@@ -103,6 +108,7 @@ export default function BatchImportPage() {
     setImporting(true);
     setProgress(10);
     setResult(null);
+    setImportFailed(false);
     // 模拟进度推进（后端单次同步返回，进度靠估算）
     const timer = setInterval(() => {
       setProgress((p) => (p < 90 ? p + 5 : p));
@@ -214,7 +220,13 @@ export default function BatchImportPage() {
         {(importing || progress > 0) && (
           <Progress
             percent={progress}
-            status={importing ? 'active' : result && result.errors.length > 0 ? 'exception' : 'success'}
+            status={
+              importing
+                ? 'active'
+                : importFailed || (result && result.errors.length > 0)
+                  ? 'exception'
+                  : 'success'
+            }
             style={{ marginBottom: 16 }}
           />
         )}

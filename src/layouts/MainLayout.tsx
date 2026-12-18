@@ -282,6 +282,8 @@ export default function MainLayout() {
         const n = Number(e.key);
         if (Number.isInteger(n) && n >= 1 && n <= NAV_ITEMS.length) {
           e.preventDefault();
+          // 弹窗打开时不切页，避免确认框下的误触导致用户丢失录入内容
+          if (document.querySelector('.ant-modal-wrap:not([style*="display: none"])')) return;
           navigateWithGuard(NAV_ITEMS[n - 1].key);
         }
       }

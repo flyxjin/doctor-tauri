@@ -372,6 +372,11 @@ export async function getDailySettlement(date: string): Promise<DailySettlement>
   return invoke<DailySettlement>('get_daily_settlement', { date });
 }
 
+/** 固化指定日期的收款日结快照并返回最新汇总（与只读的 getDailySettlement 不同，会落库） */
+export async function finalizeDailySettlement(date: string): Promise<DailySettlement> {
+  return invoke<DailySettlement>('finalize_daily_settlement', { date });
+}
+
 /**
  * 作废收款（账务冲正）：保留原记录标记为已作废，处方回到「待收」，
  * 可重新收款冲正。原因必填（强制留痕）。

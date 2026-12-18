@@ -125,4 +125,57 @@ describe('演示模式 mock 行为对齐（与后端 create/delete_prescription 
     }) as unknown[];
     expect(miss.length).toBe(0);
   });
+
+  it('删除已收款处方：收款改为 void 留痕，日结不再计入该笔（M1）', () => {
+    const d = new Date();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const today = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+    type Daily = { received_total_cents: number; voided_count: number };
+    const before = mockInvokeForTest('get_daily_settlement', { date: today }) as Daily;
+    const herb = (mockInvokeForTest('list_medicines') as Array<{ id: number | null }>).find(
+      (m) => m.id != null,
+    )!;
+    const pid = mockInvokeForTest('create_prescription', {
+      input: inputOf(herb.id!, 1, 500, 1),
+    }) as number;
+    mockInvokeForTest('record_payment', {
+      prescriptionId: pid,
+      amountCents: 500,
+      method: 'cash',
+      operator: '测试',
+      notes: '',
+    });
+    const mid = mockInvokeForTest('get_daily_settlement', { date: today }) as Daily;
+    expect(mid.received_total_cents).toBe(before.received_total_cents + 500);
+
+    mockInvokeForTest('delete_prescription', { id: pid });
+    const after = mockInvokeForTest('get_daily_settlement', { date: today }) as Daily;
+    expect(after.received_total_cents).toBe(before.received_total_cents);
+    expect(after.voided_count).toBe(before.voided_count + 1);
+  });
+
+  it('配伍冲突未带 force_confirm 拒绝保存，带 true 才允许落库', () => {
+    const meds = (mockInvokeForTest('list_medicines') as Array<{ id: number | null }>).filter(
+      (m) => m.id != null,
+    );
+    const input = inputOf(meds[0].id!, 0.01, 100, 1);
+    input.items[0].medicine_name = '甘草';
+    input.items.push({ ...input.items[0], medicine_id: meds[1].id!, medicine_name: '甘遂' });
+    expect(() => mockInvokeForTest('create_prescription', { input })).toThrow(
+      /配伍禁忌|过敏冲突/,
+    );
+    const pid = mockInvokeForTest('create_prescription', {
+      input: { ...input, force_confirm: true },
+    }) as number;
+    expect(pid).toBeGreaterThan(0);
+  });
+
+  it('finalize_daily_settlement 与 get_daily_settlement 同口径（演示模式命令覆盖）', () => {
+    const date = '2026-10-27';
+    const read = mockInvokeForTest('get_daily_settlement', { date }) as { date: string };
+    const finalized = mockInvokeForTest('finalize_daily_settlement', { date }) as {
+      date: string;
+    };
+    expect(finalized.date).toBe(read.date);
+  });
 });

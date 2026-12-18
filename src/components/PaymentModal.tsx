@@ -111,7 +111,11 @@ export default function PaymentModal({
       )}
       <Form layout="vertical">
         <Form.Item label="实收金额（元）" required style={{ marginBottom: 12 }}>
-          <MoneyInput cents={amountCents} onChangeCents={setAmountCents} />
+          <MoneyInput
+            cents={amountCents}
+            onChangeCents={setAmountCents}
+            onPressEnter={handleOk}
+          />
         </Form.Item>
         <Form.Item label="收款方式" style={{ marginBottom: 12 }}>
           <Radio.Group value={method} onChange={(e) => setMethod(e.target.value)}>

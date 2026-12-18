@@ -38,15 +38,12 @@ pub async fn check_for_update() -> Result<UpdateInfo, String> {
     let client = reqwest::Client::builder()
         .user_agent("medicine-system-updater/1.0")
         .timeout(std::time::Duration::from_secs(15))
+        // 禁止 reqwest 自动重定向：每一跳都要重新过白名单校验
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|e| format!("创建 HTTP 客户端失败: {e}"))?;
 
-    let resp = client
-        .get(GITEE_RELEASES_URL)
-        .header("Accept", "application/json")
-        .send()
-        .await
-        .map_err(|e| format!("请求 Gitee API 失败: {e}"))?;
+    let resp = send_validated(&client, GITEE_RELEASES_URL).await?;
 
     if !resp.status().is_success() {
         return Err(format!(
@@ -91,7 +88,8 @@ pub async fn check_for_update() -> Result<UpdateInfo, String> {
         if let Some(sha_url) = find_sha256_asset(assets, &exe_name) {
             match fetch_sha256_content(&client, &sha_url).await {
                 Some(sum) => checksum = sum,
-                None => eprintln!("[updater] 校验文件存在但解析失败，本次仅做大小校验"),
+                // 不再退化为"只比大小"：下载/安装阶段会因 checksum 为空而拒绝
+                None => eprintln!("[updater] 校验文件缺失或格式非法，更新包将被拒绝安装"),
             }
         }
     }
@@ -121,7 +119,7 @@ fn find_sha256_asset(assets: &[serde_json::Value], exe_name: &str) -> Option<Str
 
 /// 下载并解析 `.sha256` 校验文件（sha256sum 格式："hex  filename" 或裸 hex）
 async fn fetch_sha256_content(client: &reqwest::Client, url: &str) -> Option<String> {
-    let resp = client.get(url).send().await.ok()?;
+    let resp = send_validated(client, url).await.ok()?;
     if !resp.status().is_success() {
         return None;
     }
@@ -134,6 +132,89 @@ fn parse_sha256_content(text: &str) -> Option<String> {
     let token = text.split_whitespace().next()?.trim().to_lowercase();
     let valid = token.len() == 64 && token.chars().all(|c| c.is_ascii_hexdigit());
     valid.then_some(token)
+}
+
+/// 下载请求每跳重定向的最大次数（防重定向环）
+const MAX_REDIRECTS: usize = 5;
+
+/// 构造禁用自动重定向的下载客户端，便于逐跳校验 host 白名单
+fn build_download_client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .user_agent("medicine-system-updater/1.0")
+        .connect_timeout(std::time::Duration::from_secs(30))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| format!("创建 HTTP 客户端失败: {e}"))
+}
+
+/// 发起请求并手动跟随重定向：每一次 Location 跳转都重新执行
+/// validate_download_url（https + gitee.com/*.gitee.com），杜绝通过白名单
+/// 域名跳转到恶意主机下载可执行文件的供应链攻击。
+async fn send_validated(client: &reqwest::Client, url: &str) -> Result<reqwest::Response, String> {
+    let mut current = url.to_string();
+    for hop in 0..=MAX_REDIRECTS {
+        validate_download_url(&current)?;
+        let resp = client
+            .get(&current)
+            .header("Accept", "application/json")
+            .send()
+            .await
+            .map_err(|e| format!("请求失败: {e}"))?;
+        if resp.status().is_redirection() {
+            let location = resp
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .ok_or_else(|| format!("第 {hop} 次重定向响应缺少 Location 头"))?
+                .to_string();
+            current = reqwest::Url::parse(&current)
+                .and_then(|base| base.join(&location))
+                .map_err(|e| format!("解析重定向地址失败: {e}"))?
+                .to_string();
+            continue;
+        }
+        return Ok(resp);
+    }
+    Err(format!(
+        "重定向次数超过 {MAX_REDIRECTS} 次，已拒绝该下载地址"
+    ))
+}
+
+/// 强制校验 SHA256：为空或格式非法一律拒绝，不允许退化为"只比文件大小"
+fn validate_required_checksum(checksum: &str) -> Result<(), String> {
+    let value = checksum.trim();
+    if value.is_empty() {
+        return Err(
+            "更新包缺少 SHA256 校验值，拒绝下载/安装（不允许退化为仅比较文件大小）".to_string(),
+        );
+    }
+    parse_sha256_content(value)
+        .map(|_| ())
+        .ok_or_else(|| "更新包 SHA256 校验值非法（须为 64 位十六进制），拒绝安装".to_string())
+}
+
+/// 本地 sidecar 路径：`<安装包>.sha256`，下载校验通过后写入，安装前强制读取
+fn checksum_sidecar_path(exe_path: &Path) -> PathBuf {
+    PathBuf::from(format!("{}.sha256", exe_path.to_string_lossy()))
+}
+
+fn write_checksum_sidecar(exe_path: &Path, checksum: &str) -> Result<(), String> {
+    let path = checksum_sidecar_path(exe_path);
+    std::fs::write(&path, format!("{}\n", checksum.trim()))
+        .map_err(|e| format!("写入本地校验文件失败: {e}"))
+}
+
+/// 安装前读取 sidecar；缺失或内容不是 64 位 hex 一律拒绝安装
+fn read_sidecar_checksum(exe_path: &Path) -> Result<String, String> {
+    let path = checksum_sidecar_path(exe_path);
+    let text = std::fs::read_to_string(&path).map_err(|_| {
+        format!(
+            "更新包缺少本地 SHA256 校验文件（{}），拒绝安装",
+            path.display()
+        )
+    })?;
+    parse_sha256_content(&text)
+        .ok_or_else(|| "本地 SHA256 校验文件内容非法（须为 64 位十六进制），拒绝安装".to_string())
 }
 
 /// 下载更新到下载目录，通过 Channel 推送进度
@@ -156,6 +237,8 @@ pub async fn download_update(
     }
     // 纵深防御：限制下载源为发布渠道 host，封死 IPC 拉取任意 URL 的链路
     validate_download_url(&url)?;
+    // 供应链防护：没有可信 SHA256 就不下载、更不安装（不退化成只比大小）
+    validate_required_checksum(&checksum)?;
 
     // 并发保护：若已有下载任务在进行，直接返回错误
     if DOWNLOADING.swap(true, Ordering::SeqCst) {
@@ -196,6 +279,15 @@ pub fn install_update(
     }
     // 纵深防御：仅允许执行应用下载目录内的 .exe，防止被注入的 renderer 借此执行任意程序
     validate_install_path(&path, &app_handle)?;
+    // 安装前复核：必须有本地 sidecar 且文件哈希仍与之一致
+    // （既覆盖旧版下载的无校验文件，也防下载后被篡改）
+    let expected = read_sidecar_checksum(&path)?;
+    let actual = crate::commands::compute_file_sha256(&path.to_path_buf())?;
+    if !actual.eq_ignore_ascii_case(&expected) {
+        return Err(format!(
+            "安装程序 SHA256 复核失败：期望 {expected}，实际 {actual}，已拒绝安装"
+        ));
+    }
 
     let do_silent = silent.unwrap_or(false);
     let mut cmd = std::process::Command::new(&path);
@@ -279,6 +371,14 @@ pub async fn check_and_download_silently(
     // 同样校验下载源（URL 来自 Gitee API 响应，API 异常时不应拉取任意地址）
     if let Err(e) = validate_download_url(&info.download_url) {
         eprintln!("[updater] 静默下载 URL 校验失败: {e}");
+        return Ok(SilentUpdateResult {
+            has_update: true,
+            info,
+            downloaded_path: String::new(),
+        });
+    }
+    if let Err(e) = validate_required_checksum(&info.checksum) {
+        eprintln!("[updater] 静默下载已跳过（校验值不可用）: {e}");
         return Ok(SilentUpdateResult {
             has_update: true,
             info,
@@ -419,18 +519,13 @@ async fn download_to_path(
     expected_size: u64,
     expected_sha256: &str,
 ) -> Result<(), String> {
-    // 大文件下载不能用总超时（否则下不完），仅限制连接阶段超时
-    let client = reqwest::Client::builder()
-        .user_agent("medicine-system-updater/1.0")
-        .connect_timeout(std::time::Duration::from_secs(30))
-        .build()
-        .map_err(|e| format!("创建 HTTP 客户端失败: {e}"))?;
+    // 大文件下载不能用总超时（否则下不完），仅限制连接阶段超时；禁止自动重定向
+    let client = build_download_client()?;
+    // 无 SHA256 直接拒绝，绝不退化为"只比文件大小"
+    validate_required_checksum(expected_sha256)?;
 
-    let response = client
-        .get(url)
-        .send()
-        .await
-        .map_err(|e| format!("发起下载请求失败: {e}"))?;
+    // 每个重定向 hop 都重新校验白名单 host
+    let response = send_validated(&client, url).await?;
 
     if !response.status().is_success() {
         return Err(format!(
@@ -493,9 +588,9 @@ async fn download_to_path(
     }
 
     // SHA256 校验：防安装包在发布渠道被替换或传输损坏（校验失败已删除文件）
-    if !expected_sha256.trim().is_empty() {
-        verify_file_checksum(save_path, expected_sha256)?;
-    }
+    verify_file_checksum(save_path, expected_sha256)?;
+    // 校验通过后写本地 sidecar，安装前会再次读取并复核文件哈希
+    write_checksum_sidecar(save_path, expected_sha256)?;
 
     Ok(())
 }
@@ -752,5 +847,46 @@ mod tests {
         // 无配套校验文件
         assert_eq!(find_sha256_asset(&assets, "other.exe"), None);
         assert_eq!(find_sha256_asset(&assets, ""), None);
+    }
+
+    /// 空 checksum 必须拒绝（不得退化为只比文件大小）
+    #[test]
+    fn test_validate_required_checksum_rejects_empty_and_invalid() {
+        assert!(validate_required_checksum("").is_err());
+        assert!(validate_required_checksum("   ").is_err());
+        assert!(validate_required_checksum("deadbeef").is_err());
+        assert!(validate_required_checksum(&"z".repeat(64)).is_err());
+        let valid = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678abcdef0123456789012345ab";
+        assert!(validate_required_checksum(valid).is_ok());
+        assert!(validate_required_checksum(&format!("{valid}  app.exe")).is_ok());
+    }
+
+    /// sidecar 缺失/非法时安装必须拒绝
+    #[test]
+    fn test_read_sidecar_checksum() {
+        let dir = std::env::temp_dir().join(format!(
+            "updater_sidecar_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("app_setup.exe");
+        let sidecar = checksum_sidecar_path(&exe);
+        assert!(read_sidecar_checksum(&exe).is_err(), "无 sidecar 应拒绝");
+
+        let hex = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678abcdef0123456789012345ab";
+        std::fs::write(&sidecar, "not-a-checksum").unwrap();
+        assert!(read_sidecar_checksum(&exe).is_err(), "非法 sidecar 应拒绝");
+
+        std::fs::write(&sidecar, format!("{hex}  app_setup.exe\n")).unwrap();
+        assert_eq!(read_sidecar_checksum(&exe).unwrap(), hex);
+
+        write_checksum_sidecar(&exe, hex).unwrap();
+        assert_eq!(read_sidecar_checksum(&exe).unwrap(), hex);
+
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

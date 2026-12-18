@@ -82,6 +82,14 @@ pub(crate) const MIGRATIONS: &[(&str, &str)] = &[
         "018_money_to_cents",
         include_str!("../migrations/018_money_to_cents.sql"),
     ),
+    (
+        "019_safety_audit",
+        include_str!("../migrations/019_safety_audit.sql"),
+    ),
+    (
+        "020_daily_settlements",
+        include_str!("../migrations/020_daily_settlements.sql"),
+    ),
 ];
 
 /// 迁移文件首行标记：需要在该迁移执行前后于**事务外**临时关闭外键。
@@ -180,7 +188,7 @@ impl DbState {
                     .map_err(|e| format!("关闭外键失败（{version}）: {e}"))?;
             }
 
-            let applied = Self::apply_migration(&conn, version, sql, fk_off);
+            let applied = Self::apply_migration(&conn, version, sql);
 
             if fk_off {
                 conn.execute_batch("PRAGMA foreign_keys = ON;")
@@ -211,13 +219,8 @@ impl DbState {
         Ok(())
     }
 
-    /// 在事务内执行单个迁移并记录版本；`verify_fk` 为真时提交前检查外键孤立引用。
-    fn apply_migration(
-        conn: &Connection,
-        version: &str,
-        sql: &str,
-        verify_fk: bool,
-    ) -> Result<(), String> {
+    /// 在事务内执行单个迁移并记录版本；提交前统一检查外键孤立引用。
+    fn apply_migration(conn: &Connection, version: &str, sql: &str) -> Result<(), String> {
         let tx = conn
             .unchecked_transaction()
             .map_err(|e| format!("开启事务失败: {e}"))?;
@@ -228,17 +231,15 @@ impl DbState {
             rusqlite::params![version],
         )
         .map_err(|e| format!("记录迁移 {version} 状态失败: {e}"))?;
-        if verify_fk {
-            let violations: i64 = tx
-                .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |row| {
-                    row.get(0)
-                })
-                .map_err(|e| format!("外键检查失败（{version}）: {e}"))?;
-            if violations != 0 {
-                return Err(format!(
-                    "迁移 {version} 后存在 {violations} 处外键孤立引用，已回滚"
-                ));
-            }
+        let violations: i64 = tx
+            .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |row| {
+                row.get(0)
+            })
+            .map_err(|e| format!("外键检查失败（{version}）: {e}"))?;
+        if violations != 0 {
+            return Err(format!(
+                "迁移 {version} 后存在 {violations} 处外键孤立引用，已回滚"
+            ));
         }
         tx.commit()
             .map_err(|e| format!("提交迁移 {version} 事务失败: {e}"))?;
@@ -271,6 +272,13 @@ impl DbState {
         // 1) 关闭旧连接，真正释放文件句柄
         *guard = Connection::open_in_memory().map_err(|e| format!("关闭数据库连接失败: {e}"))?;
 
+        // 替换前留一份原库快照，供「新库重开失败」时回滚。
+        // 复制失败不致命：只是失去自动回滚能力，调用方仍可从 pre_restore 备份恢复。
+        let rollback_path = db_path.with_extension("db_restore_bak");
+        if db_path.exists() {
+            let _ = std::fs::copy(db_path, &rollback_path);
+        }
+
         // 2) 清理旧库残留的 -wal/-shm：新连接打开新 .db 时若回放旧 WAL 帧会损坏数据。
         //    NotFound 视为正常（多数情况下 SQLite 关闭连接时已删除）；其它错误中止还原，此时原库未动。
         for ext in ["db-wal", "db-shm"] {
@@ -289,10 +297,28 @@ impl DbState {
             return Err(format!("替换数据库文件失败: {e}"));
         }
 
-        // 4) 用新文件重新打开
-        *guard = open_connection(db_path)
-            .map_err(|e| format!("还原后打开数据库失败，请重启应用: {e}"))?;
-        Ok(())
+        // 4) 用新文件重新打开；失败则把回滚快照放回，避免磁盘原库已被替换却停在内存库
+        match open_connection(db_path) {
+            Ok(conn) => {
+                *guard = conn;
+                let _ = std::fs::remove_file(&rollback_path);
+                Ok(())
+            }
+            Err(e) => {
+                if rollback_path.exists() {
+                    let _ = std::fs::rename(&rollback_path, db_path);
+                }
+                *guard = match open_connection(db_path) {
+                    Ok(conn) => conn,
+                    Err(reopen_err) => {
+                        return Err(format!(
+                            "还原后打开数据库失败: {e}；回滚后重开原库亦失败: {reopen_err}；请从 pre_restore 备份手动恢复"
+                        ));
+                    }
+                };
+                Err(format!("还原后打开数据库失败，已回滚到还原前状态: {e}"))
+            }
+        }
     }
 }
 
@@ -351,15 +377,15 @@ mod tests {
             !tables.contains(&"data_version".to_string()),
             "data_version 死表应已被 011 迁移删除"
         );
-        // 业务表数量恰好 11 张（001 六张 + 003 patients + 009 批次回扣 + 015 设置/我的方剂 + 016 收款）
+        // 业务表数量恰好 12 张（原 11 张 + 020 的 daily_settlements）
         let business_tables: Vec<_> = tables
             .iter()
             .filter(|t| !t.starts_with("sqlite_") && t.as_str() != "schema_migrations")
             .collect();
         assert_eq!(
             business_tables.len(),
-            11,
-            "业务表应为 11 张: {business_tables:?}"
+            12,
+            "业务表应为 12 张: {business_tables:?}"
         );
     }
 
@@ -524,7 +550,12 @@ mod tests {
                 );",
             )
             .unwrap();
-            for (version, sql) in &MIGRATIONS[..MIGRATIONS.len() - 1] {
+            // 只预置 018 之前的迁移（按版本号定位，不受其后新增迁移影响）
+            let idx_018 = MIGRATIONS
+                .iter()
+                .position(|(v, _)| *v == "018_money_to_cents")
+                .expect("018 迁移必须存在");
+            for (version, sql) in &MIGRATIONS[..idx_018] {
                 conn.execute_batch(sql)
                     .unwrap_or_else(|e| panic!("预置迁移 {version} 失败: {e}"));
                 conn.execute(

@@ -4,6 +4,14 @@
 
 use super::*;
 
+/// 热销药材金额口径：pi.amount_cents 是"单帖"金额，必须与营收总额同口径（×帖数）。
+/// p 已在 JOIN 中，直接乘 p.dosage_count。
+pub(crate) const TOP_MEDICINES_SQL: &str =
+    "SELECT pi.medicine_name, SUM(pi.quantity) AS q, SUM(pi.amount_cents * p.dosage_count) AS amt
+             FROM prescription_items pi JOIN prescriptions p ON pi.prescription_id=p.id
+             WHERE date(p.created_at) BETWEEN date(?1) AND date(?2)
+             GROUP BY pi.medicine_name ORDER BY amt DESC LIMIT 10";
+
 /// 首页看板数据
 #[tauri::command]
 pub fn get_dashboard_data(state: State<'_, DbState>) -> Result<DashboardData, String> {
@@ -228,14 +236,7 @@ pub fn get_statistics(
     };
 
     let top_medicines: Vec<TopMedicine> = {
-        let mut stmt = conn
-            .prepare(
-                "SELECT pi.medicine_name, SUM(pi.quantity) AS q, SUM(pi.amount_cents) AS amt
-             FROM prescription_items pi JOIN prescriptions p ON pi.prescription_id=p.id
-             WHERE date(p.created_at) BETWEEN date(?1) AND date(?2)
-             GROUP BY pi.medicine_name ORDER BY amt DESC LIMIT 10",
-            )
-            .map_err(|e| e.to_string())?;
+        let mut stmt = conn.prepare(TOP_MEDICINES_SQL).map_err(|e| e.to_string())?;
         let rows = stmt
             .query_map(params![&start_date, &end_date], |row| {
                 Ok(TopMedicine {
@@ -319,3 +320,17 @@ pub fn get_doctor_stats(
 }
 
 // ==================== 配伍禁忌 ====================
+
+#[cfg(test)]
+mod stats_tests {
+    use super::*;
+
+    #[test]
+    fn test_top_medicines_amount_uses_dosage_count() {
+        // 单帖金额 × 帖数，才是与营收总额一致的口径
+        assert!(
+            TOP_MEDICINES_SQL.contains("SUM(pi.amount_cents * p.dosage_count)"),
+            "热销药材 SQL 必须按帖数放大金额，实际: {TOP_MEDICINES_SQL}"
+        );
+    }
+}

@@ -3,6 +3,143 @@
 // 本文件由 commands.rs 按业务域机械拆分而来（v1.16.0），函数体未改动。
 
 use super::*;
+use std::collections::HashMap;
+
+/// 单价上限（整数分）：100 万元/单位，超出视为录入错误
+const MAX_UNIT_PRICE_CENTS: Cents = 100_000_000;
+/// 单帖数量上限：100 万（克/个等），超出视为录入错误
+const MAX_ITEM_QUANTITY: f64 = 1_000_000.0;
+
+/// 药材安全/价格档案：档案价 + 别名 + 禁忌说明
+struct MedicineSafetyProfile {
+    list_price_cents: Cents,
+    alias: String,
+    contraindication: String,
+}
+
+/// 按药材 id 读取档案（服务端权威价格与过敏比对的共同数据源）
+fn load_medicine_profile(tx: &Connection, id: i64) -> Result<MedicineSafetyProfile, String> {
+    tx.query_row(
+        "SELECT COALESCE(list_price_cents,0), COALESCE(alias,''), COALESCE(contraindication,'') FROM medicines WHERE id=?1",
+        params![id],
+        |r| {
+            Ok(MedicineSafetyProfile {
+                list_price_cents: r.get(0)?,
+                alias: r.get(1)?,
+                contraindication: r.get(2)?,
+            })
+        },
+    )
+    .optional()
+    .map_err(|e| e.to_string())?
+    .ok_or_else(|| format!("药材档案 id={id} 不存在，无法开方"))
+}
+
+/// 过敏史文本 → 关键词（与前端 parseAllergyKeywords 同语义）
+/// 常见分隔符切分、去除空白、过滤长度 < 2 字符的碎片，避免"对/等"误命中。
+pub(crate) fn parse_allergy_keywords(allergy: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for raw in allergy.split([',', '，', ';', '；', '\n', '\r', ' ', '\t', '、']) {
+        let kw = raw.trim();
+        if kw.chars().count() >= 2 && !out.iter().any(|s| s == kw) {
+            out.push(kw.to_string());
+        }
+    }
+    out
+}
+
+/// 读取患者过敏史：优先按 patient_id，未关联时按患者姓名取最新档案
+fn load_patient_allergy(
+    tx: &Connection,
+    patient_id: Option<i64>,
+    patient_name: &str,
+) -> Result<Option<String>, String> {
+    if let Some(pid) = patient_id {
+        tx.query_row(
+            "SELECT allergy FROM patients WHERE id=?1",
+            params![pid],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())
+        .map(|o| o.flatten())
+    } else {
+        tx.query_row(
+            "SELECT allergy FROM patients WHERE name=?1 ORDER BY id DESC LIMIT 1",
+            params![patient_name],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())
+        .map(|o| o.flatten())
+    }
+}
+
+/// 服务端兜底安全校验：配伍禁忌 + 患者过敏冲突
+///
+/// 配伍禁忌直接复用 compatibility::check_compatibility（禁忌级，必须二次确认）；
+/// 过敏按"药材名/别名 ⇄ 过敏关键词"双向包含 + 禁忌字段提及匹配，与前端提示语义一致。
+/// 返回可直接展示给医生复核的冲突描述列表。
+fn detect_safety_conflicts(
+    tx: &Connection,
+    patient_id: Option<i64>,
+    patient_name: &str,
+    items: &[PrescriptionItem],
+) -> Result<Vec<String>, String> {
+    let mut conflicts: Vec<String> = Vec::new();
+
+    // 1. 配伍禁忌（十八反/十九畏，均为禁忌级）
+    let names: Vec<String> = items.iter().map(|i| i.medicine_name.clone()).collect();
+    for c in compatibility::check_compatibility(&names) {
+        conflicts.push(format!("配伍禁忌：{}", c.description));
+    }
+
+    // 2. 过敏冲突
+    let Some(allergy) = load_patient_allergy(tx, patient_id, patient_name)? else {
+        return Ok(conflicts);
+    };
+    let keywords = parse_allergy_keywords(&allergy);
+    if keywords.is_empty() {
+        return Ok(conflicts);
+    }
+
+    let mut profiles: HashMap<i64, MedicineSafetyProfile> = HashMap::new();
+    for item in items {
+        if let std::collections::hash_map::Entry::Vacant(e) = profiles.entry(item.medicine_id) {
+            e.insert(load_medicine_profile(tx, item.medicine_id)?);
+        }
+    }
+
+    for item in items {
+        let name = item.medicine_name.trim();
+        let profile = profiles.get(&item.medicine_id);
+        for kw in &keywords {
+            // 双向包含：药材名含关键词，或关键词含完整药材名（单字药名不反向匹配）
+            let name_hit = name.contains(kw.as_str())
+                || (name.chars().count() >= 2 && kw.contains(name) && !name.is_empty());
+            let alias_hit = profile.is_some_and(|p| {
+                let alias = p.alias.trim();
+                !alias.is_empty()
+                    && (alias.contains(kw.as_str())
+                        || (alias.chars().count() >= 2
+                            && alias.chars().count() < kw.chars().count()
+                            && kw.contains(alias)))
+            });
+            let contra_hit = profile.is_some_and(|p| p.contraindication.contains(kw.as_str()));
+            if name_hit || alias_hit || contra_hit {
+                let desc = format!(
+                    "过敏冲突：患者对「{kw}」过敏，处方含药材「{}」",
+                    item.medicine_name
+                );
+                if !conflicts.contains(&desc) {
+                    conflicts.push(desc);
+                }
+                break; // 同一味药有多个命中关键词时只报一条
+            }
+        }
+    }
+    Ok(conflicts)
+}
 
 /// 处方列表（含明细，支持按患者/诊断搜索 + 日期范围筛选）
 #[tauri::command]
@@ -171,13 +308,25 @@ pub(crate) fn create_prescription_impl(
     if input.items.is_empty() {
         return Err("处方至少需要一味药材".to_string());
     }
-    // 校验每个明细的数量与价格合法性，防止前端传入 0/负数
+    // 校验每个明细的数量与价格合法性：正数 + 合理上界（防误录/溢出）
     for item in &input.items {
         if item.quantity <= 0.0 {
             return Err(format!("药材 '{}' 数量必须大于 0", item.medicine_name));
         }
-        if item.price_cents < 0 {
-            return Err(format!("药材 '{}' 单价不能为负", item.medicine_name));
+        if item.quantity > MAX_ITEM_QUANTITY {
+            return Err(format!(
+                "药材 '{}' 数量 {} 超过上限 {MAX_ITEM_QUANTITY}",
+                item.medicine_name, item.quantity
+            ));
+        }
+        if item.price_cents <= 0 {
+            return Err(format!("药材 '{}' 单价必须大于 0", item.medicine_name));
+        }
+        if item.price_cents > MAX_UNIT_PRICE_CENTS {
+            return Err(format!(
+                "药材 '{}' 单价 {} 分超过上限 {MAX_UNIT_PRICE_CENTS} 分",
+                item.medicine_name, item.price_cents
+            ));
         }
     }
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
@@ -197,6 +346,19 @@ pub(crate) fn create_prescription_impl(
         }
     }
 
+    // 服务端兜底安全校验：禁忌/过敏冲突必须二次确认，未确认直接拒绝落库。
+    // force_confirm 由前端在医生复核后传入，属于"明确确认"而非默认放行。
+    let force_confirm = input.force_confirm.unwrap_or(false);
+    let safety_conflicts =
+        detect_safety_conflicts(&tx, p.patient_id, &p.patient_name, &input.items)?;
+    if !safety_conflicts.is_empty() && !force_confirm {
+        return Err(format!(
+            "处方存在 {} 项配伍/过敏冲突，需复核确认后方可保存：{}",
+            safety_conflicts.len(),
+            safety_conflicts.join("；")
+        ));
+    }
+
     // 帖数：缺省 1，限制 1..=1000（防误传导致巨额扣减）
     let dosage_count = p.dosage_count.clamp(1, 1000);
     // 复诊提醒天数：None=不提醒，有值时限制 1..=365
@@ -204,13 +366,17 @@ pub(crate) fn create_prescription_impl(
 
     // 服务端强制重新计算总金额，防止前端传入不一致数据
     // 全程整数分：单味金额 = cents_mul(数量, 单价分)，再按帖数累加
-    let total_cents: Cents = input
-        .items
-        .iter()
-        .map(|i| cents_mul(i.quantity, i.price_cents))
-        .sum();
+    let mut total_cents: Cents = 0;
+    for i in &input.items {
+        let amount = cents_mul(i.quantity, i.price_cents);
+        total_cents = total_cents
+            .checked_add(amount)
+            .ok_or_else(|| "处方总金额累加溢出，请检查数量与单价".to_string())?;
+    }
     // 总金额 = 单帖合计 × 帖数（明细 quantity 为单帖用量）
-    let total_cents = total_cents * dosage_count as Cents;
+    let total_cents = total_cents
+        .checked_mul(dosage_count as Cents)
+        .ok_or_else(|| "处方总金额（×帖数）溢出，请检查帖数与单价".to_string())?;
     // 开方日期：一律写入**本地墙上时间**（业务日期口径）。
     // 前端 DatePicker 传入本地时间串；未提供时由后端取当前本地时间补全，
     // 不再依赖列默认值 CURRENT_TIMESTAMP —— 那是 UTC，会与业务日期口径混存
@@ -239,7 +405,46 @@ pub(crate) fn create_prescription_impl(
     .map_err(|e| format!("创建处方失败: {e}"))?;
     let prescription_id = tx.last_insert_rowid();
 
+    // 禁忌/过敏冲突经复核确认：必须留下可追溯的审计记录（含冲突详情与操作人）
+    if !safety_conflicts.is_empty() {
+        log_operation(
+            &tx,
+            "UPDATE",
+            "prescription",
+            prescription_id,
+            &format!(
+                "配伍/过敏冲突已复核确认后开方（复核人 {}）：{}",
+                p.created_by,
+                safety_conflicts.join("；")
+            ),
+        )?;
+    }
+
+    // 服务端价格权威校验：档案价来自 medicines.list_price_cents（缺失时回退库存首批次价）。
+    // 行内改价是既有功能，不拒绝；但每次偏离档案价都写审计日志。
+    let mut price_adjustments: Vec<String> = Vec::new();
+
     for item in &input.items {
+        let profile = load_medicine_profile(&tx, item.medicine_id)?;
+        let archive_price = if profile.list_price_cents > 0 {
+            profile.list_price_cents
+        } else {
+            tx.query_row(
+                "SELECT COALESCE(price_cents,0) FROM inventory WHERE medicine_id=?1 ORDER BY id ASC LIMIT 1",
+                params![item.medicine_id],
+                |r| r.get::<_, Cents>(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?
+            .unwrap_or(0)
+        };
+        if archive_price > 0 && archive_price != item.price_cents {
+            price_adjustments.push(format!(
+                "价格调整：药材 {} 档案价 {} 分为 {} 分",
+                item.medicine_name, archive_price, item.price_cents
+            ));
+        }
+
         // FEFO 跨批次扣减库存：按 单帖用量 × 帖数 出库（账本统一选批+扣减+流水）
         let demand = item.quantity * dosage_count as f64;
         let batches = deduct_stock_fefo(
@@ -282,6 +487,10 @@ pub(crate) fn create_prescription_impl(
             )
             .map_err(|e| format!("写入批次扣减明细失败: {e}"))?;
         }
+    }
+
+    for detail in price_adjustments {
+        log_operation(&tx, "UPDATE", "prescription", prescription_id, &detail)?;
     }
 
     log_operation(
@@ -562,7 +771,8 @@ pub(crate) fn delete_prescription_impl(conn: &Connection, id: i64) -> Result<(),
 
     restore_prescription_stock(&tx, id)?;
 
-    // 收款记录处理：删除处方同时作废收款（若有），提示线下退款
+    // 收款记录处理：删除处方时**软作废**收款（若有），不物理删除——
+    // 日结作废汇总/对账审计链需要保留原记录；提示文案保留线下退款指引。
     let paid_amount_cents: Option<Cents> = tx
         .query_row(
             "SELECT amount_cents FROM payments WHERE prescription_id=?1",
@@ -571,8 +781,11 @@ pub(crate) fn delete_prescription_impl(conn: &Connection, id: i64) -> Result<(),
         )
         .optional()
         .map_err(|e| e.to_string())?;
-    tx.execute("DELETE FROM payments WHERE prescription_id=?1", params![id])
-        .map_err(|e| e.to_string())?;
+    tx.execute(
+        "UPDATE payments SET status='void', voided_at=datetime('now'), void_reason='处方删除' WHERE prescription_id=?1",
+        params![id],
+    )
+    .map_err(|e| format!("作废关联收款失败: {e}"))?;
 
     // 删除关联表明细、处方明细与处方（关联表 ON DELETE CASCADE 会自动清理 pib，但显式删更安全）
     tx.execute(
@@ -613,6 +826,220 @@ pub fn check_compatibility(
     medicine_names: Vec<String>,
 ) -> Result<Vec<CompatibilityConflict>, String> {
     Ok(compatibility::check_compatibility(&medicine_names))
+}
+
+#[cfg(test)]
+mod safety_tests {
+    use super::*;
+    use crate::db::DbState;
+    use std::path::Path;
+
+    fn setup() -> DbState {
+        let db = DbState::new(Path::new(":memory:")).expect("打开内存库失败");
+        db.run_migrations().expect("执行迁移失败");
+        db
+    }
+
+    fn seed_medicine(conn: &Connection, name: &str, price: Cents) -> i64 {
+        // 种子迁移已预置部分常用药材（如 甘草/甘遂/人参，medicines.name 唯一），
+        // 已存在时复用原 id 并同步档案价，避免 UNIQUE constraint failed。
+        let existing: Option<i64> = conn
+            .query_row(
+                "SELECT id FROM medicines WHERE name=?1",
+                params![name],
+                |r| r.get(0),
+            )
+            .optional()
+            .expect("查询药材失败");
+        let id = match existing {
+            Some(id) => {
+                conn.execute(
+                    "UPDATE medicines SET list_price_cents=?2 WHERE id=?1",
+                    params![id, price],
+                )
+                .expect("更新档案价失败");
+                id
+            }
+            None => {
+                conn.execute(
+                    "INSERT INTO medicines (name, list_price_cents) VALUES (?1, ?2)",
+                    params![name, price],
+                )
+                .expect("插入药材失败");
+                conn.last_insert_rowid()
+            }
+        };
+        // 只给本测试新建的批次补库存，避免重复追加
+        let has_batch: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM inventory WHERE medicine_id=?1 AND batch_no='B-SAFE'",
+                params![id],
+                |r| r.get(0),
+            )
+            .expect("查询批次失败");
+        if has_batch == 0 {
+            conn.execute(
+                "INSERT INTO inventory (medicine_id, batch_no, expiry_date, quantity, unit, price_cents, min_stock) VALUES (?1,'B-SAFE','2099-12-31',1000,'g',?2,0)",
+                params![id, price],
+            )
+            .expect("插入批次失败");
+        }
+        id
+    }
+
+    fn make_input(medicines: &[(i64, &str)], price: Cents) -> CreatePrescriptionInput {
+        CreatePrescriptionInput {
+            prescription: Prescription {
+                id: None,
+                patient_id: None,
+                patient_name: "安全测试患者".to_string(),
+                patient_age: None,
+                patient_gender: "男".to_string(),
+                diagnosis: "测试".to_string(),
+                total_amount_cents: 0,
+                created_by: "测试医生".to_string(),
+                dosage_count: 1,
+                usage_method: String::new(),
+                follow_up_days: None,
+                created_at: None,
+            },
+            items: medicines
+                .iter()
+                .map(|(id, name)| PrescriptionItem {
+                    id: None,
+                    prescription_id: None,
+                    medicine_id: *id,
+                    medicine_name: (*name).to_string(),
+                    quantity: 1.0,
+                    unit: "g".to_string(),
+                    price_cents: price,
+                    amount_cents: price,
+                    batch_id: None,
+                })
+                .collect(),
+            force_confirm: None,
+        }
+    }
+
+    fn audit_details(conn: &Connection, needle: &str) -> Vec<String> {
+        let mut stmt = conn
+            .prepare("SELECT details FROM operation_logs WHERE details LIKE ?1 ORDER BY id")
+            .unwrap();
+        stmt.query_map(params![format!("%{needle}%")], |r| r.get::<_, String>(0))
+            .unwrap()
+            .filter_map(Result::ok)
+            .collect()
+    }
+
+    #[test]
+    fn test_compatibility_conflict_requires_force_confirm_and_logs_audit() {
+        let db = setup();
+        let conn = db.lock().unwrap();
+        let licorice = seed_medicine(&conn, "甘草", 100);
+        let kansui = seed_medicine(&conn, "甘遂", 100);
+
+        let mut blocked = make_input(&[(licorice, "甘草"), (kansui, "甘遂")], 100);
+        blocked.force_confirm = None;
+        let err = create_prescription_impl(&conn, blocked).unwrap_err();
+        assert!(err.contains("复核确认"), "错误信息: {err}");
+        assert!(err.contains("配伍禁忌"), "错误信息: {err}");
+
+        let mut confirmed = make_input(&[(licorice, "甘草"), (kansui, "甘遂")], 100);
+        confirmed.force_confirm = Some(true);
+        let pid = create_prescription_impl(&conn, confirmed).expect("复核确认后应允许保存");
+        assert!(pid > 0);
+        let logs = audit_details(&conn, "配伍/过敏冲突已复核确认后开方");
+        assert_eq!(logs.len(), 1, "审计日志: {logs:?}");
+        assert!(
+            logs[0].contains("甘草") && logs[0].contains("甘遂"),
+            "日志: {}",
+            logs[0]
+        );
+    }
+
+    #[test]
+    fn test_allergy_conflict_is_blocked() {
+        let db = setup();
+        let conn = db.lock().unwrap();
+        conn.execute(
+            "INSERT INTO patients (name, allergy) VALUES ('过敏测试患者', '人参、海鲜')",
+            [],
+        )
+        .unwrap();
+        let pid = conn.last_insert_rowid();
+        let ginseng = seed_medicine(&conn, "人参", 100);
+
+        let mut input = make_input(&[(ginseng, "人参")], 100);
+        input.prescription.patient_id = Some(pid);
+        input.force_confirm = None;
+        let err = create_prescription_impl(&conn, input).unwrap_err();
+        assert!(err.contains("过敏冲突"), "错误信息: {err}");
+
+        let mut confirmed = make_input(&[(ginseng, "人参")], 100);
+        confirmed.prescription.patient_id = Some(pid);
+        confirmed.force_confirm = Some(true);
+        create_prescription_impl(&conn, confirmed).expect("复核确认后应允许保存");
+        assert_eq!(
+            audit_details(&conn, "配伍/过敏冲突已复核确认后开方").len(),
+            1
+        );
+    }
+
+    #[test]
+    fn test_price_deviation_audit_and_amount_bounds() {
+        let db = setup();
+        let conn = db.lock().unwrap();
+        let mid = seed_medicine(&conn, "价格测试药材", 100);
+
+        let mut adjusted = make_input(&[(mid, "价格测试药材")], 150);
+        adjusted.force_confirm = Some(true);
+        create_prescription_impl(&conn, adjusted).expect("行内改价应保留");
+        let logs = audit_details(&conn, "价格调整：药材 价格测试药材 档案价 100 分为 150 分");
+        assert_eq!(logs.len(), 1, "审计日志: {logs:?}");
+
+        let mut zero = make_input(&[(mid, "价格测试药材")], 0);
+        zero.force_confirm = Some(true);
+        assert!(create_prescription_impl(&conn, zero)
+            .unwrap_err()
+            .contains("单价必须大于 0"));
+
+        let mut too_high = make_input(&[(mid, "价格测试药材")], MAX_UNIT_PRICE_CENTS + 1);
+        too_high.force_confirm = Some(true);
+        assert!(create_prescription_impl(&conn, too_high)
+            .unwrap_err()
+            .contains("超过上限"));
+
+        let mut too_much = make_input(&[(mid, "价格测试药材")], 100);
+        too_much.items[0].quantity = MAX_ITEM_QUANTITY + 1.0;
+        too_much.force_confirm = Some(true);
+        assert!(create_prescription_impl(&conn, too_much)
+            .unwrap_err()
+            .contains("超过上限"));
+    }
+
+    #[test]
+    fn test_delete_prescription_keeps_void_payment() {
+        let db = setup();
+        let conn = db.lock().unwrap();
+        let mid = seed_medicine(&conn, "收款测试药材", 100);
+        let input = make_input(&[(mid, "收款测试药材")], 100);
+        let pid = create_prescription_impl(&conn, input).expect("创建处方失败");
+        crate::commands::record_payment_impl(&conn, pid, 100, "cash".to_string(), None, None)
+            .expect("收款失败");
+
+        delete_prescription_impl(&conn, pid).expect("删除处方失败");
+
+        let (count, status, reason): (i64, String, String) = conn
+            .query_row(
+                "SELECT COUNT(*), COALESCE(MAX(status),''), COALESCE(MAX(void_reason),'') FROM payments WHERE prescription_id=?1",
+                params![pid],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(count, 1, "删除处方后收款记录必须保留（审计链）");
+        assert_eq!(status, "void", "收款应被软作废");
+        assert_eq!(reason, "处方删除");
+    }
 }
 
 // ==================== 批量导入 / 导出 ====================

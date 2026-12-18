@@ -15,6 +15,11 @@ on:
       - 'vitest.config.ts'
       - 'tsconfig*.json'
       - 'eslint.config.js'
+      - 'README.md'
+      - 'docs/**'
+      - 'copyright-output/**'
+      - 'scripts/**'
+      - '.github/workflows/release.yml'
       - '.github/workflows/ci.yml'
   pull_request:
     branches: [main, master]
@@ -28,6 +33,11 @@ on:
       - 'vitest.config.ts'
       - 'tsconfig*.json'
       - 'eslint.config.js'
+      - 'README.md'
+      - 'docs/**'
+      - 'copyright-output/**'
+      - 'scripts/**'
+      - '.github/workflows/release.yml'
       - '.github/workflows/ci.yml'
 
 # 同分支新提交取代旧运行时取消进行中的 CI，节省构建资源
@@ -62,6 +72,9 @@ jobs:
 
       - name: 安装前端依赖
         run: npm ci
+
+      - name: 版本漂移门禁（package.json ↔ 代码/文档/鉴别材料）
+        run: node scripts/sync-version.mjs --check
 
       - name: TypeScript 类型检查
         run: npm run typecheck

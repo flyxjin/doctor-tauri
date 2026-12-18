@@ -119,6 +119,19 @@ async function main() {
   if (git('status --porcelain')) die('工作区存在未提交改动，请先提交（git status 查看）');
   log('预检通过：master 分支，工作区干净');
 
+  // ---- 1.5 版本一致性：package.json ↔ Cargo.toml ↔ tag ↔ CHANGELOG ----
+  // tag 由 package.json 派生（v${version}），因此只需核对 Cargo.toml 与 CHANGELOG 条目。
+  const cargoToml = readFileSync(join(REPO_ROOT, 'src-tauri', 'Cargo.toml'), 'utf8');
+  const cargoVersion = cargoToml.match(/^version\s*=\s*"([^"]+)"/m)?.[1] || '';
+  if (!cargoVersion) die('无法从 src-tauri/Cargo.toml 读取 version 字段');
+  if (cargoVersion !== version) {
+    die(`版本漂移：package.json=${version}，Cargo.toml=${cargoVersion}；请先执行 npm run version:sync`);
+  }
+  const changelog = readFileSync(join(REPO_ROOT, 'CHANGELOG.md'), 'utf8');
+  const notes = extractChangelogSection(changelog, version);
+  if (!notes) die(`CHANGELOG.md 缺少 [${version}] 条目，请先补写发布说明后再发布`);
+  log(`版本一致性通过：package.json / Cargo.toml / tag ${tag} / CHANGELOG[${version}]`);
+
   if (!DRY_RUN && !TOKEN) {
     die('缺少 GITEE_TOKEN 环境变量（Gitee 私人令牌，权限勾选 projects）');
   }
@@ -182,8 +195,6 @@ async function main() {
 
   // ---- 5. 推送 tag（Gitee + GitHub 双推：Gitee 仓库镜像是定时同步，
   //      tag 只推 Gitee 会延迟到达 GitHub，导致 release.yml 不能及时触发）----
-  const changelog = readFileSync(join(REPO_ROOT, 'CHANGELOG.md'), 'utf8');
-  const notes = extractChangelogSection(changelog, version) || `Release ${tag}`;
   const existingTags = git('tag').split('\n');
   if (!existingTags.includes(tag)) {
     run(`git tag -a ${tag} -m ${JSON.stringify(notes)}`);

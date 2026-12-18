@@ -82,17 +82,131 @@ pub(crate) fn batch_import_medicines_impl(
     conn: &Connection,
     records: Vec<MedicineImportRecord>,
 ) -> Result<BatchImportResult, String> {
+    // 默认语义：任一行出错则整批回滚（无部分成功）
+    batch_import_medicines_impl_with_options(conn, records, false)
+}
+
+/// 计算导入批次的确定性键：内容哈希（含行号与全部字段）。
+/// 同一份文件重复导入会命中同一键而跳过，避免库存被二次累加；
+/// 内容不同的文件（即使药材同名）键不同，"同名药材视为更新"的合法场景不受影响。
+fn compute_import_batch_key(records: &[MedicineImportRecord]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    for (idx, r) in records.iter().enumerate() {
+        hasher.update(
+            format!(
+                "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}\n",
+                idx + 1,
+                r.name,
+                r.alias,
+                r.category,
+                r.nature,
+                r.taste,
+                r.meridian,
+                r.efficacy,
+                r.indications,
+                r.usage,
+                r.dosage,
+                r.contraindication,
+                r.notes,
+                r.quantity.as_deref().unwrap_or(""),
+                r.unit,
+                r.price.as_deref().unwrap_or(""),
+                r.min_stock.as_deref().unwrap_or(""),
+            )
+            .as_bytes(),
+        );
+    }
+    hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// 还原导出时加的前导单引号：仅当首个 `'` 后紧跟公式特征字符时才去掉，
+/// 避免把合法别名（如 `'人参`）永久改写。
+fn restore_csv_formula(s: &str) -> String {
+    if let Some(rest) = s.strip_prefix('\'') {
+        if matches!(rest.chars().next(), Some('=' | '+' | '-' | '@' | '\t')) {
+            return rest.to_string();
+        }
+    }
+    s.to_string()
+}
+
+/// 对导入行的文本字段做前导引号还原（数值列由 parse_* 处理）
+fn normalize_import_record(r: &MedicineImportRecord) -> MedicineImportRecord {
+    let mut n = r.clone();
+    n.name = restore_csv_formula(&n.name);
+    n.alias = restore_csv_formula(&n.alias);
+    n.category = restore_csv_formula(&n.category);
+    n.nature = restore_csv_formula(&n.nature);
+    n.taste = restore_csv_formula(&n.taste);
+    n.meridian = restore_csv_formula(&n.meridian);
+    n.efficacy = restore_csv_formula(&n.efficacy);
+    n.indications = restore_csv_formula(&n.indications);
+    n.usage = restore_csv_formula(&n.usage);
+    n.dosage = restore_csv_formula(&n.dosage);
+    n.contraindication = restore_csv_formula(&n.contraindication);
+    n.notes = restore_csv_formula(&n.notes);
+    n
+}
+
+/// 批次登记表（无新增迁移，惰性建表；幂等）。
+/// 只记录已成功提交的批次键，失败回滚的批次不会登记，下次可重试。
+fn ensure_import_batches_table(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS import_batches (
+            batch_key TEXT PRIMARY KEY,
+            created_at TEXT NOT NULL DEFAULT (datetime('now'))
+         );",
+    )
+    .map_err(|e| format!("创建导入批次登记表失败: {e}"))
+}
+
+/// batch_import_medicines 的可配置核心
+///
+/// `allow_partial=false`（默认）：任一行失败即整批回滚，inserted/updated 归零；
+/// `allow_partial=true`：保留旧的部分成功语义（仅供明确需要时使用）。
+pub(crate) fn batch_import_medicines_impl_with_options(
+    conn: &Connection,
+    records: Vec<MedicineImportRecord>,
+    allow_partial: bool,
+) -> Result<BatchImportResult, String> {
     if records.is_empty() {
         return Err("导入数据不能为空".to_string());
     }
+    // 导出时可能被加了前导单引号，导入时还原，避免合法别名被永久改写
+    let records: Vec<MedicineImportRecord> = records.iter().map(normalize_import_record).collect();
+    let batch_key = compute_import_batch_key(&records);
+
+    ensure_import_batches_table(conn)?;
+    // 幂等检查必须在事务外：已成功导入过的同一内容直接跳过，库存不再累加
+    let already: Option<i64> = conn
+        .query_row(
+            "SELECT 1 FROM import_batches WHERE batch_key=?1",
+            params![&batch_key],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| format!("查询导入批次失败: {e}"))?;
+    if already.is_some() {
+        return Ok(BatchImportResult {
+            inserted: 0,
+            updated: 0,
+            errors: vec!["该导入内容已成功导入过，已跳过（避免库存重复累加）".to_string()],
+        });
+    }
+
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
 
     let mut inserted: u32 = 0;
     let mut updated: u32 = 0;
     let mut errors: Vec<String> = Vec::new();
 
-    // 本次导入的唯一标识（毫秒级时间戳），用于批次号前缀，避免同秒多次导入冲突
-    let import_ts = chrono::Local::now().format("%Y%m%d%H%M%S%3f").to_string();
+    // 批次号基于内容哈希（确定性），同一批次重复导入即使没有登记表也不会生成新批次号
+    let batch_prefix = &batch_key[..12];
 
     // 批量预查：一次性获取所有已存在的同名药材 ID，消除 N+1 查询
     let names: Vec<String> = records
@@ -174,7 +288,7 @@ pub(crate) fn batch_import_medicines_impl(
                 if quantity <= 0.0 {
                     return Ok(());
                 }
-                let batch_no = format!("导入批次-{import_ts}-{row_no}");
+                let batch_no = format!("导入批次-{batch_prefix}-{row_no}");
                 tx.execute(
                     "INSERT INTO inventory (medicine_id, batch_no, production_date, expiry_date, quantity, unit, price_cents, min_stock) VALUES (?1,?2,NULL,NULL,?3,?4,?5,?6)",
                     params![id, &batch_no, quantity, &unit, price_cents, min_stock],
@@ -252,13 +366,33 @@ pub(crate) fn batch_import_medicines_impl(
         }
     }
 
+    // 默认"全成功才提交"：有错误行则回滚整个事务（drop tx 自动 rollback），
+    // 不写批次登记、不写日志，后续修正后可重新导入。
+    if !allow_partial && !errors.is_empty() {
+        let failed_rows = errors.len();
+        errors.push(format!(
+            "整批回滚：{failed_rows} 行失败，已撤销本批全部新增/更新与库存变动"
+        ));
+        return Ok(BatchImportResult {
+            inserted: 0,
+            updated: 0,
+            errors,
+        });
+    }
+
+    // 登记批次键：只在成功提交的路径写入，与业务数据同一事务
+    tx.execute(
+        "INSERT INTO import_batches (batch_key, created_at) VALUES (?1, datetime('now'))",
+        params![&batch_key],
+    )
+    .map_err(|e| format!("登记导入批次失败: {e}"))?;
     log_operation(
         &tx,
         "IMPORT",
         "medicine",
         0,
         &format!(
-            "批量导入: 新增 {inserted} 条, 更新 {updated} 条, 错误 {} 条",
+            "批量导入: 新增 {inserted} 条, 更新 {updated} 条, 错误 {} 条, 批次 {batch_prefix}",
             errors.len()
         ),
     )?;
@@ -465,3 +599,110 @@ pub fn save_text_to_downloads(
 }
 
 // ==================== 操作日志 ====================
+
+#[cfg(test)]
+mod import_tests {
+    use super::*;
+
+    fn setup() -> crate::db::DbState {
+        let db =
+            crate::db::DbState::new(std::path::Path::new(":memory:")).expect("打开内存数据库失败");
+        db.run_migrations().expect("执行迁移失败");
+        db
+    }
+
+    fn rec(name: &str, qty: &str, price: &str) -> MedicineImportRecord {
+        MedicineImportRecord {
+            name: name.to_string(),
+            alias: String::new(),
+            category: String::new(),
+            nature: String::new(),
+            taste: String::new(),
+            meridian: String::new(),
+            efficacy: String::new(),
+            indications: String::new(),
+            usage: String::new(),
+            dosage: String::new(),
+            contraindication: String::new(),
+            notes: String::new(),
+            quantity: Some(qty.to_string()),
+            unit: "g".to_string(),
+            price: Some(price.to_string()),
+            min_stock: None,
+        }
+    }
+
+    fn total_qty(conn: &Connection, name: &str) -> f64 {
+        conn.query_row(
+            "SELECT COALESCE(SUM(i.quantity),0) FROM inventory i
+             JOIN medicines m ON m.id=i.medicine_id WHERE m.name=?1",
+            params![name],
+            |r| r.get(0),
+        )
+        .unwrap()
+    }
+
+    /// 任一行失败：整批回滚，药材与库存都不留痕，批次也不登记
+    #[test]
+    fn test_batch_import_rolls_back_all_on_single_error() {
+        let db = setup();
+        let conn = db.lock().unwrap();
+        let records = vec![
+            rec("回滚药材A", "10", "5"),
+            rec("回滚药材B", "不是数字", "5"),
+        ];
+        let result = batch_import_medicines_impl(&conn, records).unwrap();
+        assert!(!result.errors.is_empty(), "坏行应产生错误");
+        assert_eq!(result.inserted, 0, "回滚后新增数应归零");
+        assert_eq!(result.updated, 0, "回滚后更新数应归零");
+
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM medicines WHERE name IN ('回滚药材A','回滚药材B')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 0, "失败批次不应留下任何药材");
+        let batches: i64 = conn
+            .query_row("SELECT COUNT(*) FROM import_batches", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(batches, 0, "失败批次不应登记，修正后可重试");
+    }
+
+    /// 同一内容重复导入：库存不翻倍；内容不同（价格变）仍按同名更新追加新批次
+    #[test]
+    fn test_batch_import_idempotent_no_double_stock() {
+        let db = setup();
+        let conn = db.lock().unwrap();
+        batch_import_medicines_impl(&conn, vec![rec("幂等药材", "100", "5")]).unwrap();
+        assert_eq!(total_qty(&conn, "幂等药材"), 100.0);
+
+        let second = batch_import_medicines_impl(&conn, vec![rec("幂等药材", "100", "5")]).unwrap();
+        assert!(
+            second.errors.iter().any(|e| e.contains("已成功导入过")),
+            "重复导入应提示已跳过: {:?}",
+            second.errors
+        );
+        assert_eq!(total_qty(&conn, "幂等药材"), 100.0, "重复导入库存不得翻倍");
+
+        // 合法场景：内容不同（调价后重新进货）仍可追加批次
+        let third = batch_import_medicines_impl(&conn, vec![rec("幂等药材", "50", "6")]).unwrap();
+        assert!(third.errors.is_empty());
+        assert_eq!(third.updated, 1);
+        assert_eq!(total_qty(&conn, "幂等药材"), 150.0);
+    }
+
+    /// 导出时加的前导单引号在导入时还原，不污染合法别名
+    #[test]
+    fn test_restore_csv_formula_prefix() {
+        assert_eq!(restore_csv_formula("'=1+1"), "=1+1");
+        assert_eq!(restore_csv_formula("'+SUM(A1)"), "+SUM(A1)");
+        assert_eq!(
+            restore_csv_formula("'人参"),
+            "'人参",
+            "合法前导单引号不得误删"
+        );
+        assert_eq!(restore_csv_formula("普通别名"), "普通别名");
+    }
+}

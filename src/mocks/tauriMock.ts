@@ -28,6 +28,8 @@ import type {
   StatisticsData,
 } from '@/types';
 import { formatCents } from '@/utils/money';
+import { checkAllergy } from '@/utils/allergy';
+import { expiryStatus } from '@/utils/inventory';
 
 // ==================== 内存数据库 ====================
 
@@ -844,6 +846,23 @@ const handlers: Record<string, Handler> = {
       if (it.price_cents < 0) throw new Error(`药材 '${it.medicine_name}' 单价不能为负`);
     }
     const dosageCount = Math.min(Math.max(Math.trunc(inp.dosage_count ?? 1), 1), 1000);
+    const forceConfirmed = inp.force_confirm === true;
+
+    // 配伍/过敏冲突强制确认（与后端契约一致）：有冲突且未带 force_confirm=true 时拒绝保存，
+    // 避免演示模式绕开前端二次确认直接落库。
+    const names = inp.items.map((it) => it.medicine_name);
+    const hasCompatConflict = INCOMPATIBILITY.some(([a, b]) => {
+      const hitA = names.some((n) => compatMatches(n, a));
+      const hitB = names.some((n) => compatMatches(n, b));
+      return hitA && hitB;
+    });
+    const patient = db.patients.find((p) => p.name === inp.patient_name);
+    const hasAllergyConflict = patient?.allergy
+      ? checkAllergy(inp.items, db.medicines, patient.allergy).length > 0
+      : false;
+    if ((hasCompatConflict || hasAllergyConflict) && !forceConfirmed) {
+      throw new Error('处方存在配伍禁忌或过敏冲突，请复核确认后再保存（force_confirm=true）');
+    }
 
     const id = db.nextId.prescription++;
     const items: MockPrescriptionItem[] = inp.items.map((it) => ({
@@ -860,7 +879,13 @@ const handlers: Record<string, Handler> = {
     for (const it of items) {
       const demand = it.quantity * dosageCount;
       const available = db.inventory
-        .filter((v) => v.medicine_id === it.medicine_id && v.quantity > 0)
+        // FEFO 只消耗未过期批次（与后端修复一致）：过期库存不可用于开方预检
+        .filter(
+          (v) =>
+            v.medicine_id === it.medicine_id &&
+            v.quantity > 0 &&
+            expiryStatus(v.expiry_date) !== 'expired',
+        )
         .reduce((s, v) => s + v.quantity, 0);
       if (available + EPSILON < demand) {
         throw new Error(
@@ -873,7 +898,12 @@ const handlers: Record<string, Handler> = {
     for (const it of items) {
       let remaining = it.quantity * dosageCount;
       const batches = db.inventory
-        .filter((v) => v.medicine_id === it.medicine_id && v.quantity > 0)
+        .filter(
+          (v) =>
+            v.medicine_id === it.medicine_id &&
+            v.quantity > 0 &&
+            expiryStatus(v.expiry_date) !== 'expired',
+        )
         .sort((a, b) => (a.expiry_date || '9999-12-31').localeCompare(b.expiry_date || '9999-12-31'));
       for (const b of batches) {
         if (remaining <= 0) break;
@@ -904,7 +934,12 @@ const handlers: Record<string, Handler> = {
       follow_up_days: inp.follow_up_days ?? null,
       items,
     });
-    pushLog('CREATE', 'prescription', id, `创建处方: 患者 ${inp.patient_name}（${dosageCount} 帖）`);
+    pushLog(
+      'CREATE',
+      'prescription',
+      id,
+      `创建处方: 患者 ${inp.patient_name}（${dosageCount} 帖${forceConfirmed ? '，配伍/过敏强制复核确认' : ''}）`,
+    );
     return id;
   },
 
@@ -912,6 +947,17 @@ const handlers: Record<string, Handler> = {
     const idx = db.prescriptions.findIndex((p) => p.id === id);
     if (idx < 0) throw new Error(`处方 id=${id} 不存在`);
     const p = db.prescriptions[idx];
+    // 与后端 delete_prescription_impl 新语义一致：关联收款不物理删除，改为 void 留痕，
+    // 否则日结汇总仍把已删除处方的收款计入（演示模式 M1）
+    const voidedAt = now();
+    for (const pay of db.payments) {
+      if (pay.prescription_id === id && pay.status !== 'void') {
+        pay.status = 'void';
+        pay.voided_at = voidedAt;
+        pay.voided_by = '';
+        pay.void_reason = '处方删除（关联收款作废）';
+      }
+    }
     // 精确回扣：新数据（有扣减明细）按批次明细逐条回扣；
     // 种子老数据（无明细）整量回扣到记录批次（与后端 fallback 语义近似）
     for (const it of p.items) {
@@ -1429,6 +1475,13 @@ const handlers: Record<string, Handler> = {
       items,
     };
     return settlement;
+  },
+
+  finalize_daily_settlement: ({ date }) => {
+    const d = String(date ?? '');
+    pushLog('UPDATE', 'daily_settlement', 0, `固化日结: ${d}`);
+    // 演示模式不另建快照表：get_daily_settlement 已按当前收款实时汇总，返回同口径结果
+    return handlers.get_daily_settlement({ date: d });
   },
 
   // ==================== 我的方剂（医生个人模板） ====================

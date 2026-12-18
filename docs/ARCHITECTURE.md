@@ -106,12 +106,12 @@
 - 新增迁移：写 `migrations/NNN_描述.sql` → 在 `db.rs` 的 `MIGRATIONS` 数组按序注册（`include_str!` 编译期嵌入）；
   **忘注册会被测试 `test_all_migration_files_are_registered` 拦下**（目录与数组一一对应 + 顺序一致）；
 - 幂等：`schema_migrations` 记录已应用版本；每个迁移文件在 `unchecked_transaction` 内执行；恢复旧备份后会自动补跑迁移（`restore_backup` 内）；
-- 当前 18 个迁移（001 ~ 018）：016 为收款表 `payments`（一处方一条，`prescription_id` UNIQUE）；
+- 当前 20 个迁移（001–020，以 `db.rs` 的 `MIGRATIONS` 数组为准）：016 为收款表 `payments`（一处方一条）；019 为价格/过敏安全档案与作废收款、020 为日结固化快照；
   017 为收款作废审计字段（`status`/`voided_at`/`voided_by`/`void_reason`）+ 处方复诊提醒
   `prescriptions.follow_up_days`；018 为金额列 REAL 元 → INTEGER 分（见 §3.4.1）。
 
 ### 3.6 备份体系（v1.14.0 起默认加密）
-- 手动：`create_backup` 命令；自动：每日首次启动若当天无备份则静默创建 `medicine_system_auto_*`；
+- 手动：`create_backup` 命令；自动：每 6 小时检查一次，当天无备份则创建 `medicine_system_auto_*`，失败在界面提示；
 - 仅自动备份参与保留策略（14 份），手动备份永不清理；
 - **备份文件默认 DPAPI 加密**（`security.rs::dpapi_protect`，密钥绑定当前 Windows 账户，跨机器无法解密），
   可经 `app_settings: backup_encrypted` 关闭；清单 `.json` 记录 `encrypted` 标记与**明文** SHA256；
@@ -155,9 +155,9 @@
 | 后端 | `security.rs` | PIN 哈希往返与规则、锁定状态机、恢复码流程、setup 防绕过、DPAPI 加解密与篡改 |
 | 后端 | `backup.rs` / `db.rs` | 备份往返（含加密）、保留策略 / 迁移幂等、外键、还原替换 |
 | 后端 | `updater.rs` / `compatibility.rs` | 版本比较与 SHA256 解析 / 十八反十九畏矩阵 |
-| 前端 | `src/**/*.test.ts(x)` 共 97 个 | CSV 往返（引号内换行/注入防护）/ 剂量解析 / 过敏匹配 / 库存聚合 / 模板服务 / 开方保存流程 / 盘点 / **查询键工厂 golden** / **失效域契约** / **演示模式契约（三方对账 + 行为对齐）** |
+| 前端 | `src/**/*.test.ts(x)` 共 122 个（V1.24.0 定稿实测） | CSV 往返（引号内换行/注入防护）/ 剂量解析 / 过敏匹配 / 库存聚合 / 模板服务 / 开方保存流程 / 盘点 / **查询键工厂 golden** / **失效域契约** / **演示模式契约（三方对账 + 行为对齐）** |
 
-后端合计 114、前端合计 117。运行：`npm test`（vitest）、`cargo test --lib`；门禁：CI 同时跑 `tsc` / `eslint` / `cargo clippy -D warnings` / `cargo fmt --check`。
+后端合计 114、前端合计 117（均为当前统计，最终以代码定稿后 CI 实际统计为准）。运行：`npm test`（vitest）、`cargo test --lib`；门禁：CI 同时跑 `tsc` / `eslint` / `cargo clippy -D warnings` / `cargo fmt --check`。
 
 ## 5. 代码约定
 
@@ -177,4 +177,4 @@
 
 ---
 
-*最后更新：2026-11-28（对应 V1.23.0，后端 114 + 前端 117 测试）*
+*最后更新：2026-12-18（对应 V1.24.0，软著登记版本；后端 114 + 前端 117 测试，以 CI 实际统计为准）*

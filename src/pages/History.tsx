@@ -652,8 +652,9 @@ export default function HistoryPage() {
             <Title level={5} style={{ marginTop: 16 }}>
               处方明细
             </Title>
+            {/* 同方重复药材（种子数据无明细 id）时用 medicine_id + 行下标做复合键，避免 React key 冲突 */}
             <Table<PrescriptionItem>
-              rowKey={(r) => `${r.medicine_id}`}
+              rowKey={(r, index) => (r.id != null ? `${r.id}` : `${r.medicine_id}-${index ?? 0}`)}
               size="small"
               columns={itemColumns}
               dataSource={detail.items}

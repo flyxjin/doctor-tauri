@@ -435,7 +435,7 @@ export default function InventoryPage() {
         }
         if (st === 'near') {
           return (
-            <Tooltip title={`${EXPIRY_WARN_DAYS} 天内到期`}>
+            <Tooltip title={`${expiryWarnDays} 天内到期`}>
               <Tag color="orange" icon={<ClockCircleOutlined />}>{d}</Tag>
             </Tooltip>
           );

@@ -38,6 +38,9 @@ pub fn run() {
             }
 
             app.manage(db_state);
+            // 周期性自动备份：每 6 小时检查一次（首次跳过，避免与启动备份重复）；
+            // 必须在 manage 之后调用，任务内部通过 app_handle.try_state::<DbState>() 取连接。
+            backup::start_auto_backup_scheduler(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -78,6 +81,7 @@ pub fn run() {
             commands::payment::record_payment,
             commands::payment::void_payment,
             commands::payment::get_daily_settlement,
+            commands::payment::finalize_daily_settlement,
             // 统计与看板
             commands::stats::get_dashboard_data,
             commands::stats::get_statistics,

@@ -90,26 +90,26 @@ fn normalize(name: &str) -> String {
     name.trim().to_lowercase()
 }
 
-/// 判断药材名是否匹配关键词（双向包含策略）
+/// 判断药材名是否匹配关键词（双向包含策略，按字符而非字节计长）
 ///
 /// - 正向：药材名包含关键词（如"生甘草"匹配"甘草"）
-/// - 反向：关键词包含药材名（如"白芍"匹配"芍药"，因"芍药".contains("白芍") 为 false，
-///   但"白芍".contains("芍") 为 true——不过为避免"参"类过宽匹配，这里用关键词包含药材名：
-///   "芍药" 不包含 "白芍"，所以仍需在 INCOMPATIBLE_PAIRS 中显式补充变体）
-///
-/// 实际实现：name.contains(keyword) || keyword.contains(name)
-/// 但 keyword.contains(name) 会对短关键词（如"参"）产生过宽匹配，
-/// 因此仅当 name 比 keyword 短时才尝试反向匹配。
+/// - 反向：关键词包含药材名（如药材名"芍药"匹配规则关键词"白芍药"）
+///   仅当药材名至少 2 个**字符**且比关键词短时才反向匹配——中文按字节计长会把
+///   "参"（3 字节）误判为可反向匹配"人参"/"党参"，造成单字药名大面积误报；
+///   常见的合理反向命中（白芍/赤芍/川贝/浙贝等）已在 INCOMPATIBLE_PAIRS 中显式列出。
 fn matches(name: &str, keyword: &str) -> bool {
     let n = normalize(name);
     let k = normalize(keyword);
+    if n.is_empty() || k.is_empty() {
+        return false;
+    }
     // 正向：药材名包含关键词（生甘草 → 甘草）
     if n.contains(&k) {
         return true;
     }
-    // 反向：关键词包含药材名（芍药 → 白芍药，因"白芍药".contains("芍药") 已被正向命中）
-    // 仅当药材名比关键词短时才尝试反向，避免"参"匹配"人参"等过宽情况
-    if n.len() < k.len() && k.contains(&n) {
+    // 反向：关键词包含药材名；按字符计长并要求 >=2 字符，杜绝单字误报
+    let n_chars = n.chars().count();
+    if n_chars >= 2 && n_chars < k.chars().count() && k.contains(&n) {
         return true;
     }
     false
@@ -379,5 +379,18 @@ mod tests {
         assert!(!check_pair("黄芪", "当归"));
         // 不在禁忌表中的药材组合
         assert!(!check_pair("白术", "茯苓"));
+    }
+
+    // ==================== 单字药名不得反向误配（字节长度反转回归） ====================
+
+    #[test]
+    fn test_single_char_name_does_not_match_longer_keyword() {
+        // "参" 只有 1 个字符（3 字节），旧实现 n.len() < k.len() 会让 "人参"/"党参" 反向命中
+        assert!(!matches("参", "人参"), "'参' 不应误配 '人参'");
+        assert!(!matches("参", "党参"), "'参' 不应误配 '党参'");
+        assert!(!check_pair("参", "藜芦"), "单字'参'不应触发藜芦禁忌");
+        // 正向完整药名仍然有效，不能被修复误伤
+        assert!(check_pair("人参", "藜芦"));
+        assert!(check_pair("党参", "藜芦"));
     }
 }

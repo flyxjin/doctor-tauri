@@ -190,6 +190,7 @@ fn prescription_input(
     price_cents: Cents,
 ) -> CreatePrescriptionInput {
     CreatePrescriptionInput {
+        force_confirm: None,
         prescription: Prescription {
             id: None,
             patient_id: None,
@@ -413,6 +414,7 @@ fn test_payment_settlement_and_delete_cascade() {
     {
         let conn = db.lock().unwrap();
         let input = CreatePrescriptionInput {
+            force_confirm: None,
             prescription: Prescription {
                 id: None,
                 patient_id: None,
@@ -475,7 +477,11 @@ fn test_payment_settlement_and_delete_cascade() {
         let cnt: i64 = conn
             .query_row("SELECT COUNT(*) FROM payments", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(cnt, 0, "删除处方应级联作废收款记录");
+        assert_eq!(cnt, 1, "删除处方应保留收款记录");
+        let status: String = conn
+            .query_row("SELECT status FROM payments LIMIT 1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(status, "void", "删除处方应作废收款记录而非物理删除");
     }
 }
 
@@ -494,6 +500,7 @@ fn test_create_prescription_dosage_count_scales_total_and_deduction() {
     }
 
     let input = CreatePrescriptionInput {
+        force_confirm: None,
         prescription: Prescription {
             id: None,
             patient_id: None,
@@ -884,8 +891,8 @@ fn test_cross_batch_prescription_delete_restores_each_batch() {
     let db = setup_db();
     let conn = db.lock().unwrap();
     let mid = insert_test_medicine(&conn, "跨批回扣测试");
-    let b1 = insert_test_batch(&conn, mid, "B1", Some("2026-09-01"), 30.0, 1000);
-    let b2 = insert_test_batch(&conn, mid, "B2", Some("2027-06-01"), 50.0, 1200);
+    let b1 = insert_test_batch(&conn, mid, "B1", Some("2099-01-01"), 30.0, 1000);
+    let b2 = insert_test_batch(&conn, mid, "B2", Some("2099-09-01"), 50.0, 1200);
 
     // 模拟 create_prescription：FEFO 扣减 40
     let tx = conn.unchecked_transaction().unwrap();
@@ -996,8 +1003,8 @@ fn test_delete_prescription_duplicate_medicine_restores_once() {
     let db = setup_db();
     let conn = db.lock().unwrap();
     let mid = insert_test_medicine(&conn, "同药多行回扣测试");
-    let b1 = insert_test_batch(&conn, mid, "B1", Some("2026-09-01"), 30.0, 1000);
-    let b2 = insert_test_batch(&conn, mid, "B2", Some("2027-06-01"), 50.0, 1200);
+    let b1 = insert_test_batch(&conn, mid, "B1", Some("2099-01-01"), 30.0, 1000);
+    let b2 = insert_test_batch(&conn, mid, "B2", Some("2099-09-01"), 50.0, 1200);
 
     // 模拟 create_prescription：两条明细同一药材（20 + 10），FEFO 全扣在 B1
     let tx = conn.unchecked_transaction().unwrap();
@@ -1100,7 +1107,7 @@ fn test_restore_new_data_stock_falls_back_when_batch_deleted() {
     let mid = insert_test_medicine(&conn, "回退回扣测试");
     // 一个"初始库存"批次（80）作为 fallback 目标，一个 B1（30）作为原扣减批次
     let fallback_id = insert_test_batch(&conn, mid, "初始库存", None, 80.0, 500);
-    let original_batch = insert_test_batch(&conn, mid, "B1", Some("2026-09-01"), 30.0, 1000);
+    let original_batch = insert_test_batch(&conn, mid, "B1", Some("2099-01-01"), 30.0, 1000);
 
     // 写处方 + 明细 + 关联表（指向 B1）
     conn.execute(
@@ -1166,9 +1173,9 @@ fn test_fefo_selects_nearest_expiry_first() {
     let db = setup_db();
     let conn = db.lock().unwrap();
     let mid = insert_test_medicine(&conn, "FEFO顺序测试");
-    insert_test_batch(&conn, mid, "B1", Some("2026-12-01"), 50.0, 1000);
-    insert_test_batch(&conn, mid, "B2", Some("2026-08-01"), 30.0, 1200);
-    insert_test_batch(&conn, mid, "B3", Some("2027-01-01"), 40.0, 1100);
+    insert_test_batch(&conn, mid, "B1", Some("2099-03-01"), 50.0, 1000);
+    insert_test_batch(&conn, mid, "B2", Some("2099-01-01"), 30.0, 1200);
+    insert_test_batch(&conn, mid, "B3", Some("2099-06-01"), 40.0, 1100);
 
     // 需要扣减 60，应先扣 B2（近效期 30）全部 30，再扣 B1 30
     let tx = conn.unchecked_transaction().unwrap();
@@ -1191,7 +1198,7 @@ fn test_fefo_null_expiry_goes_last() {
     let conn = db.lock().unwrap();
     let mid = insert_test_medicine(&conn, "无效期排后测试");
     insert_test_batch(&conn, mid, "无期", None, 100.0, 500);
-    insert_test_batch(&conn, mid, "有期", Some("2026-09-01"), 20.0, 800);
+    insert_test_batch(&conn, mid, "有期", Some("2099-01-01"), 20.0, 800);
 
     // 需要扣减 30，应优先扣"有期"批次 20，再扣"无期"批次 10
     let tx = conn.unchecked_transaction().unwrap();
@@ -1211,8 +1218,8 @@ fn test_fefo_insufficient_stock_returns_error() {
     let db = setup_db();
     let conn = db.lock().unwrap();
     let mid = insert_test_medicine(&conn, "FEFO不足测试");
-    insert_test_batch(&conn, mid, "B1", Some("2026-09-01"), 30.0, 1000);
-    insert_test_batch(&conn, mid, "B2", Some("2027-01-01"), 20.0, 1100);
+    insert_test_batch(&conn, mid, "B1", Some("2099-01-01"), 30.0, 1000);
+    insert_test_batch(&conn, mid, "B2", Some("2099-06-01"), 20.0, 1100);
 
     let tx = conn.unchecked_transaction().unwrap();
     let result = select_batches_fefo(&tx, mid, 100.0);
@@ -1227,7 +1234,7 @@ fn test_batch_inbound_merges_same_batch() {
     let conn = db.lock().unwrap();
     let mid = insert_test_medicine(&conn, "同批合并测试");
     // 已存在批次 BATCH-A，库存 50
-    insert_test_batch(&conn, mid, "BATCH-A", Some("2027-06-01"), 50.0, 1000);
+    insert_test_batch(&conn, mid, "BATCH-A", Some("2099-09-01"), 50.0, 1000);
 
     // 同批次再入 30
     update_stock_impl(
@@ -1269,7 +1276,7 @@ fn test_batch_inbound_new_batch_creates_new_row() {
     let db = setup_db();
     let conn = db.lock().unwrap();
     let mid = insert_test_medicine(&conn, "新批新建测试");
-    insert_test_batch(&conn, mid, "BATCH-A", Some("2027-06-01"), 50.0, 1000);
+    insert_test_batch(&conn, mid, "BATCH-A", Some("2099-09-01"), 50.0, 1000);
 
     // 入库新批次 BATCH-B 30
     update_stock_impl(
@@ -1303,8 +1310,8 @@ fn test_cross_batch_deduction_applies_correctly() {
     let db = setup_db();
     let conn = db.lock().unwrap();
     let mid = insert_test_medicine(&conn, "跨批扣减测试");
-    let b1 = insert_test_batch(&conn, mid, "B1", Some("2026-09-01"), 30.0, 1000);
-    let b2 = insert_test_batch(&conn, mid, "B2", Some("2027-01-01"), 50.0, 1200);
+    let b1 = insert_test_batch(&conn, mid, "B1", Some("2099-01-01"), 30.0, 1000);
+    let b2 = insert_test_batch(&conn, mid, "B2", Some("2099-06-01"), 50.0, 1200);
 
     // 出库 40：应扣 B1 全部 30 + B2 10
     update_stock_impl(&conn, mid, 40.0, false, None, None, None, None, None).unwrap();
@@ -1373,12 +1380,12 @@ fn test_dashboard_low_stock_aggregates_across_batches() {
     let mid = insert_test_medicine(&conn, "多批低库存测试");
     // 两批次合计 80，min_stock 均为 100 → 聚合 MIN=100，80<=100 判为低库存
     conn.execute(
-            "INSERT INTO inventory (medicine_id, batch_no, expiry_date, quantity, unit, price_cents, min_stock) VALUES (?1,'B1','2026-12-01',30,'g',1000,100)",
+            "INSERT INTO inventory (medicine_id, batch_no, expiry_date, quantity, unit, price_cents, min_stock) VALUES (?1,'B1','2099-01-01',30,'g',1000,100)",
             params![mid],
         )
         .unwrap();
     conn.execute(
-            "INSERT INTO inventory (medicine_id, batch_no, expiry_date, quantity, unit, price_cents, min_stock) VALUES (?1,'B2','2027-06-01',50,'g',1000,100)",
+            "INSERT INTO inventory (medicine_id, batch_no, expiry_date, quantity, unit, price_cents, min_stock) VALUES (?1,'B2','2099-09-01',50,'g',1000,100)",
             params![mid],
         )
         .unwrap();
@@ -1395,7 +1402,7 @@ fn test_dashboard_low_stock_aggregates_across_batches() {
     // 非低库存场景：合计 500 > min_stock 100，不应出现在列表
     let mid2 = insert_test_medicine(&conn, "充足药材");
     conn.execute(
-            "INSERT INTO inventory (medicine_id, batch_no, expiry_date, quantity, unit, price_cents, min_stock) VALUES (?1,'B1','2027-06-01',500,'g',1000,100)",
+            "INSERT INTO inventory (medicine_id, batch_no, expiry_date, quantity, unit, price_cents, min_stock) VALUES (?1,'B1','2099-09-01',500,'g',1000,100)",
             params![mid2],
         )
         .unwrap();
@@ -1420,8 +1427,8 @@ fn test_stock_value_and_stats_aggregate_in_cents() {
         .unwrap()
         .total_stock_value_cents;
 
-    insert_test_batch(&conn, mid, "B1", Some("2026-12-01"), 30.0, 1000);
-    insert_test_batch(&conn, mid, "B2", Some("2027-06-01"), 50.0, 1500);
+    insert_test_batch(&conn, mid, "B1", Some("2099-03-01"), 30.0, 1000);
+    insert_test_batch(&conn, mid, "B2", Some("2099-09-01"), 50.0, 1500);
 
     let value = get_dashboard_data_impl(&conn)
         .unwrap()
@@ -1493,6 +1500,7 @@ fn test_business_date_is_local_wall_clock() {
     {
         let conn = db.lock().unwrap();
         let input = CreatePrescriptionInput {
+            force_confirm: None,
             prescription: Prescription {
                 id: None,
                 patient_id: None,
@@ -1569,6 +1577,7 @@ fn test_record_payment_validation_and_paid_at_preserved() {
     {
         let conn = db.lock().unwrap();
         let input = CreatePrescriptionInput {
+            force_confirm: None,
             prescription: Prescription {
                 id: None,
                 patient_id: None,
@@ -1815,6 +1824,7 @@ fn test_void_payment_and_recollect_flow() {
     {
         let conn = db.lock().unwrap();
         let input = CreatePrescriptionInput {
+            force_confirm: None,
             prescription: Prescription {
                 id: None,
                 patient_id: None,
@@ -1923,6 +1933,7 @@ fn test_fetch_follow_ups_latest_prescription_wins() {
             .unwrap();
     }
     let mk = |name: &str, days_ago: i64, follow_up: Option<i64>| CreatePrescriptionInput {
+        force_confirm: None,
         prescription: Prescription {
             id: None,
             patient_id: None,

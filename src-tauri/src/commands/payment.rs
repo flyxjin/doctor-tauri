@@ -191,25 +191,30 @@ pub(crate) fn void_payment_impl(
     Ok(())
 }
 
-/// 收款日结：指定日期（本地日期 YYYY-MM-DD）的收款汇总与明细
-#[tauri::command]
-pub fn get_daily_settlement(
-    date: String,
-    state: State<'_, DbState>,
-) -> Result<DailySettlement, String> {
-    let conn = state.lock()?;
-    get_daily_settlement_impl(&conn, date)
+/// 日结快照表是否存在（020 迁移尚未注册时返回 false，避免旧库查询报错）
+fn daily_snapshot_table_ready(conn: &Connection) -> bool {
+    conn.query_row(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='daily_settlements'",
+        [],
+        |row| row.get::<_, i64>(0),
+    )
+    .optional()
+    .map(|v| v.is_some())
+    .unwrap_or(false)
 }
 
-/// get_daily_settlement 的可测核心
-pub(crate) fn get_daily_settlement_impl(
-    conn: &Connection,
-    date: String,
-) -> Result<DailySettlement, String> {
-    validate_ymd(&date, "日期")?;
+/// 防御性建表：与 020 迁移共用同一份 DDL（CREATE TABLE IF NOT EXISTS，幂等）。
+/// 主代理会在 db.rs 的 MIGRATIONS 注册 020；此处兜底保证命令在旧库上也不会崩。
+fn ensure_daily_snapshot_table(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(include_str!("../../migrations/020_daily_settlements.sql"))
+        .map_err(|e| format!("创建日结快照表失败: {e}"))
+}
+
+/// 计算指定日期的实时日结（未固化时的数据源）
+fn compute_daily_settlement_impl(conn: &Connection, date: &str) -> Result<DailySettlement, String> {
     // 半开区间 [date 00:00, next 00:00)：与其他时间筛选口径统一（v1.16.0）。
     // 旧实现用 `<= '23:59:59'` 闭区间，23:59:59.5 收的款会被漏进次日。
-    let next_day = chrono::NaiveDate::parse_from_str(&date, "%Y-%m-%d")
+    let next_day = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d")
         .map_err(|e| format!("日期解析失败: {e}"))?
         .succ_opt()
         .ok_or_else(|| "日期超出范围".to_string())?
@@ -293,7 +298,7 @@ pub(crate) fn get_daily_settlement_impl(
         .map_err(|e| format!("查询作废收款汇总失败: {e}"))?;
 
     Ok(DailySettlement {
-        date,
+        date: date.to_string(),
         received_count,
         received_total_cents,
         pending_count,
@@ -303,4 +308,163 @@ pub(crate) fn get_daily_settlement_impl(
         by_method,
         items,
     })
+}
+
+/// 收款日结：指定日期（本地日期 YYYY-MM-DD）的收款汇总与明细
+///
+/// 若该日已通过 finalize_daily_settlement 固化快照，则**始终返回快照**，
+/// 后续收款作废/重收均不会改写已打印的历史结果；未固化的日期仍实时计算。
+#[tauri::command]
+pub fn get_daily_settlement(
+    date: String,
+    state: State<'_, DbState>,
+) -> Result<DailySettlement, String> {
+    let conn = state.lock()?;
+    get_daily_settlement_impl(&conn, date)
+}
+
+/// get_daily_settlement 的可测核心：优先读固化快照，无快照才实时算
+pub(crate) fn get_daily_settlement_impl(
+    conn: &Connection,
+    date: String,
+) -> Result<DailySettlement, String> {
+    validate_ymd(&date, "日期")?;
+    if daily_snapshot_table_ready(conn) {
+        let snapshot: Option<String> = conn
+            .query_row(
+                "SELECT extra FROM daily_settlements WHERE date=?1",
+                params![&date],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("读取日结快照失败: {e}"))?;
+        if let Some(extra) = snapshot {
+            // 快照 JSON 是固化当时的完整 DailySettlement；解析失败必须报错，
+            // 绝不退化为实时计算，否则会悄悄改写已对账的历史结果。
+            return serde_json::from_str::<DailySettlement>(&extra)
+                .map_err(|e| format!("日结快照数据损坏（{date}），拒绝返回实时结果: {e}"));
+        }
+    }
+    compute_daily_settlement_impl(conn, &date)
+}
+
+/// 固化指定日期的日结快照（打印/对账时调用，幂等：同日重复固化刷新为最新结果）
+///
+/// 一旦固化，get_daily_settlement 永久返回该快照，后续对 payments 的作废、
+/// 重收、改额都不会追溯改写这一天的历史数字。
+#[tauri::command]
+pub fn finalize_daily_settlement(
+    date: String,
+    state: State<'_, DbState>,
+) -> Result<DailySettlement, String> {
+    let conn = state.lock()?;
+    finalize_daily_settlement_impl(&conn, date)
+}
+
+/// finalize_daily_settlement 的可测核心
+pub(crate) fn finalize_daily_settlement_impl(
+    conn: &Connection,
+    date: String,
+) -> Result<DailySettlement, String> {
+    validate_ymd(&date, "日期")?;
+    let settlement = compute_daily_settlement_impl(conn, &date)?;
+    // 完整结果（含明细/按方式小计/笔数）整体存进 extra，读取时原样反序列化
+    let extra =
+        serde_json::to_string(&settlement).map_err(|e| format!("序列化日结快照失败: {e}"))?;
+
+    ensure_daily_snapshot_table(conn)?;
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    tx.execute(
+        "INSERT OR REPLACE INTO daily_settlements
+            (date, received_cents, voided_cents, pending_cents, extra, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, datetime('now'))",
+        params![
+            &date,
+            settlement.received_total_cents,
+            settlement.voided_total_cents,
+            settlement.pending_total_cents,
+            extra,
+        ],
+    )
+    .map_err(|e| format!("固化日结快照失败: {e}"))?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(settlement)
+}
+
+#[cfg(test)]
+mod daily_snapshot_tests {
+    use super::*;
+
+    fn setup() -> crate::db::DbState {
+        let db =
+            crate::db::DbState::new(std::path::Path::new(":memory:")).expect("打开内存数据库失败");
+        db.run_migrations().expect("执行迁移失败");
+        // db.rs 注册 020 之前也能跑本测试：DDL 幂等
+        let conn = db.lock().unwrap();
+        conn.execute_batch(include_str!("../../migrations/020_daily_settlements.sql"))
+            .unwrap();
+        drop(conn);
+        db
+    }
+
+    /// 固化后修改 payments（作废 + 重新收款），再查该日日结必须仍是快照值
+    #[test]
+    fn test_daily_settlement_snapshot_immutable() {
+        let db = setup();
+        let pid;
+        {
+            let conn = db.lock().unwrap();
+            conn.execute(
+                "INSERT INTO prescriptions (patient_name, total_amount_cents, created_at)
+                 VALUES ('快照患者', 5000, '2026-10-27 09:00:00')",
+                [],
+            )
+            .unwrap();
+            pid = conn.last_insert_rowid();
+            conn.execute(
+                "INSERT INTO payments (prescription_id, amount_cents, method, paid_at)
+                 VALUES (?1, 5000, 'cash', '2026-10-27 10:00:00')",
+                params![pid],
+            )
+            .unwrap();
+        }
+
+        let before = {
+            let conn = db.lock().unwrap();
+            finalize_daily_settlement_impl(&conn, "2026-10-27".to_string()).unwrap()
+        };
+        assert_eq!(before.received_total_cents, 5000);
+        assert_eq!(before.received_count, 1);
+
+        {
+            let conn = db.lock().unwrap();
+            // 固化后作废：实时口径会变成 0 收入 + 1 笔作废
+            conn.execute(
+                "UPDATE payments SET status='void', voided_at='2026-10-27 11:00:00'
+                 WHERE prescription_id=?1",
+                params![pid],
+            )
+            .unwrap();
+            // 再重收并改额：实时口径会变成 4500
+            conn.execute(
+                "UPDATE payments SET status='ok', amount_cents=4500, method='wechat'
+                 WHERE prescription_id=?1",
+                params![pid],
+            )
+            .unwrap();
+
+            let after = get_daily_settlement_impl(&conn, "2026-10-27".to_string()).unwrap();
+            assert_eq!(
+                after.received_total_cents, 5000,
+                "已固化的日结不得被后续作废/重收改写"
+            );
+            assert_eq!(after.received_count, 1);
+            assert_eq!(after.items[0].amount_cents, 5000);
+            assert_eq!(after.items[0].method, "cash");
+
+            // 固化前（无快照）的其它日期仍是实时计算
+            let live = get_daily_settlement_impl(&conn, "2026-10-28".to_string()).unwrap();
+            assert_eq!(live.received_total_cents, 0);
+        }
+    }
 }

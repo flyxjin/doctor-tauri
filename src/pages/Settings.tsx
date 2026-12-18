@@ -216,7 +216,7 @@ export default function SettingsPage() {
 
   const saveClinicMutation = useMutation({
     mutationFn: async () => {
-      const days = Math.min(365, Math.max(1, Number(expiryWarnDaysInput) || 30));
+      const days = Math.min(365, Math.max(1, Math.round(Number(expiryWarnDaysInput) || 30)));
       await setAppSetting('expiry_warn_days', String(days));
       await setAppSetting('clinic_name', clinicName.trim());
       await setAppSetting('clinic_address', clinicAddress.trim());
@@ -1098,4 +1098,3 @@ export default function SettingsPage() {
     </div>
   );
 }
-

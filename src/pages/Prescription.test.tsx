@@ -89,7 +89,11 @@ beforeEach(() => {
 });
 
 // vitest 未开启 globals 时 RTL 不自动清理，需显式执行避免跨用例 DOM 残留
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  // 单项用例临时把配伍检查改成"有冲突"后复位，避免污染后续用例
+  vi.mocked(api.checkCompatibility).mockResolvedValue([]);
+});
 
 describe('开处方页 · 保存流程', () => {
   it('患者姓名唯一匹配档案时，保存的处方携带 patient_id 外键关联', async () => {
@@ -132,5 +136,50 @@ describe('开处方页 · 保存流程', () => {
     expect(await screen.findByText(/库存不足/)).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByText(/库存不足/)).toBeInTheDocument());
     expect(api.createPrescription).not.toHaveBeenCalled();
+  });
+
+  it('FEFO 口径：只有过期批次库存时预检拦截，不把过期库存算作可用', async () => {
+    vi.mocked(api.listInventory).mockResolvedValue([
+      { ...inventoryRows[0], batch_no: 'B-EXPIRED', expiry_date: '2000-01-01', quantity: 500 },
+    ] as unknown as Inventory[]);
+    const user = await preparePage();
+    const nameInput = screen.getByLabelText(/患者姓名/);
+    await user.type(nameInput, '张三');
+
+    await user.click(screen.getByRole('button', { name: /保存处方/ }));
+    expect(await screen.findByText(/库存不足/)).toBeInTheDocument();
+    expect(api.createPrescription).not.toHaveBeenCalled();
+  });
+
+  it('配伍冲突时强制二次确认：未勾选复核不提交，勾选后携带 force_confirm=true', async () => {
+    vi.mocked(api.listMedicines).mockResolvedValue([
+      ...medicines,
+      { id: 11, name: '甘遂', category: '泻下药', nature: '寒', taste: '苦', dosage: null },
+    ] as unknown as Medicine[]);
+    // 两味药都要有可用库存，否则会先被库存预检拦截，走不到冲突弹窗
+    vi.mocked(api.listInventory).mockResolvedValue([
+      ...inventoryRows,
+      { ...inventoryRows[0], id: 2, medicine_id: 11, batch_no: 'B002' },
+    ] as unknown as Inventory[]);
+    vi.mocked(api.checkCompatibility).mockResolvedValue([
+      { medicine1: '甘草', medicine2: '甘遂', description: '十八反：甘草反甘遂' },
+    ]);
+    const user = await preparePage();
+    await user.click(screen.getByText('甘遂'));
+    const nameInput = screen.getByLabelText(/患者姓名/);
+    await user.type(nameInput, '张三');
+
+    await user.click(screen.getByRole('button', { name: /保存处方/ }));
+    expect(await screen.findByText(/配伍禁忌 \/ 过敏冲突强制复核/)).toBeInTheDocument();
+    expect(api.createPrescription).not.toHaveBeenCalled();
+
+    const confirmBtn = screen.getByRole('button', { name: /已复核，仍然保存/ });
+    expect(confirmBtn).toBeDisabled();
+    await user.click(screen.getByRole('checkbox', { name: /我已逐项复核/ }));
+    expect(confirmBtn).toBeEnabled();
+    await user.click(confirmBtn);
+
+    await waitFor(() => expect(api.createPrescription).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(api.createPrescription).mock.calls[0][0].force_confirm).toBe(true);
   });
 });

@@ -25,6 +25,8 @@ interface MoneyInputProps {
   width?: number | string;
   /** 失焦回调（行内编辑"失焦提交"场景用） */
   onBlur?: () => void;
+  /** 回车回调（弹窗表单"回车即提交"场景用） */
+  onPressEnter?: () => void;
   disabled?: boolean;
 }
 
@@ -38,6 +40,7 @@ export default function MoneyInput({
   addonAfter = '元' as string | null,
   width = '100%',
   onBlur,
+  onPressEnter,
   disabled,
 }: MoneyInputProps) {
   return (
@@ -52,6 +55,7 @@ export default function MoneyInput({
       style={{ width }}
       addonAfter={addonAfter ?? undefined}
       onBlur={onBlur}
+      onPressEnter={onPressEnter}
       disabled={disabled}
     />
   );

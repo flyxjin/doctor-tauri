@@ -163,6 +163,9 @@ pub struct CreatePrescriptionInput {
     #[serde(flatten)]
     pub prescription: Prescription,
     pub items: Vec<PrescriptionItem>,
+    /// 配伍禁忌/过敏冲突的复核确认令牌：前端二次确认后传 true，服务端才允许带冲突保存
+    #[serde(default)]
+    pub force_confirm: Option<bool>,
 }
 
 /// 处方 + 明细（历史/详情查询返回）
