@@ -25,7 +25,7 @@ export default function LoadingCard({
   height = 200,
 }: LoadingCardProps) {
   return (
-    <Card title={title} bordered={false} style={{ boxShadow: '0 1px 3px rgba(0,0,0,0.06)' }}>
+    <Card title={title} bordered={false}>
       <div
         style={{
           display: 'flex',

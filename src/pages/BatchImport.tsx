@@ -163,7 +163,6 @@ export default function BatchImportPage() {
     <div className="page-container">
       <div className="page-header">
         <h1 className="page-title">批量导入药材</h1>
-        <p className="page-subtitle">选择 CSV / Excel (.xlsx) 文件批量导入或更新药材（按名称 UPSERT），支持下载导入模板与导出现有数据</p>
       </div>
 
       <div className="table-card" style={{ marginBottom: 16 }}>
@@ -249,7 +248,7 @@ export default function BatchImportPage() {
           <div className="table-title">导入结果</div>
           <Space size="large" style={{ marginBottom: 16 }}>
             <Tag color="green">新增 {result.inserted} 条</Tag>
-            <Tag color="blue">更新 {result.updated} 条</Tag>
+            <Tag>更新 {result.updated} 条</Tag>
             <Tag color={result.errors.length > 0 ? 'red' : 'default'}>
               错误 {result.errors.length} 条
             </Tag>
@@ -268,7 +267,7 @@ export default function BatchImportPage() {
               />
               <ul style={{ margin: 0, paddingLeft: 18, color: 'var(--danger-color)' }}>
                 {errorList.map((err, i) => (
-                  <li key={i} style={{ fontSize: 13, lineHeight: 1.8 }}>
+                  <li key={i} style={{ fontSize: 14, lineHeight: 1.8 }}>
                     {err}
                   </li>
                 ))}
@@ -286,7 +285,7 @@ export default function BatchImportPage() {
       {/* 帮助说明 */}
       <div className="table-card" style={{ marginTop: 16 }}>
         <div className="table-title">导入说明</div>
-        <Paragraph type="secondary" style={{ fontSize: 13, lineHeight: 1.8, marginBottom: 0 }}>
+        <Paragraph type="secondary" style={{ fontSize: 14, lineHeight: 1.8, marginBottom: 0 }}>
           <p style={{ margin: '4px 0' }}>支持的文件格式：<Text strong>CSV（UTF-8 编码，含 BOM 与不含 BOM 均可）</Text></p>
           <p style={{ margin: '4px 0' }}>必填字段：<Text code>name</Text>（药材名称）</p>
           <p style={{ margin: '4px 0' }}>

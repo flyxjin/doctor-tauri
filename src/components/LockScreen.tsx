@@ -95,9 +95,8 @@ export default function LockScreen({ onUnlock }: LockScreenProps) {
         style={{
           width: 360,
           background: 'var(--bg-surface)',
-          border: '1px solid var(--border-light)',
+          border: '1px solid var(--border-color)',
           borderRadius: 'var(--radius-lg)',
-          boxShadow: 'var(--shadow-lg)',
           padding: '36px 32px',
           textAlign: 'center',
         }}
@@ -108,10 +107,10 @@ export default function LockScreen({ onUnlock }: LockScreenProps) {
         >
           本
         </div>
-        <div style={{ fontSize: 17, fontWeight: 600, fontFamily: 'var(--font-display)' }}>
+        <div style={{ fontSize: 16, fontWeight: 600, fontFamily: 'var(--font-display)' }}>
           中药材销售管理系统
         </div>
-        <div style={{ fontSize: 13, color: 'var(--text-muted)', margin: '6px 0 24px' }}>
+        <div style={{ fontSize: 14, color: 'var(--text-muted)', margin: '6px 0 24px' }}>
           应用已锁定，请输入 PIN 码解锁
         </div>
 

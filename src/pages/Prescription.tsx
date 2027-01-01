@@ -51,7 +51,7 @@ import type { Medicine, Patient, PrescriptionItem, PrescriptionWithItems } from 
 import type { PrescriptionTemplate } from '@/services/templateService';
 import { PRESCRIPTION_COPY_KEY } from '@/constants/prescription';
 
-const { Title, Paragraph, Text } = Typography;
+const { Text } = Typography;
 
 /** 帖数统一 clamp（提交校验、金额、库存预检、表格提示共用同一口径） */
 const clampDosageCount = (value: unknown): number =>
@@ -194,7 +194,7 @@ export default function PrescriptionPage() {
           <span>{p.name}</span>
           <span style={{ color: 'var(--text-muted)', fontSize: 12 }}>
             {[p.gender, p.age != null ? `${p.age}岁` : ''].filter(Boolean).join(' · ')}
-            {p.allergy ? ' · ⚠过敏' : ''}
+            {p.allergy ? ' · 过敏' : ''}
           </span>
         </div>
       ),
@@ -715,7 +715,7 @@ export default function PrescriptionPage() {
         return (
           <div>
             <div>{name}</div>
-            <div style={{ fontSize: 11, marginTop: 2 }}>
+            <div style={{ fontSize: 12, marginTop: 2 }}>
               {totalQty > 0 ? (
                 // 使用 CSS 变量，深色主题下保持可读对比度
                 <span style={{ color: insufficient ? 'var(--danger-color)' : 'var(--text-muted)' }}>
@@ -787,12 +787,7 @@ export default function PrescriptionPage() {
   return (
     <div className="page-container prescription-page">
       <div className="page-header">
-        <Title level={4} style={{ marginBottom: 4 }}>
-          开处方
-        </Title>
-        <Paragraph type="secondary" style={{ margin: 0 }}>
-          左侧检索药材加入处方，系统自动校验十八反/十九畏配伍禁忌并扣减库存
-        </Paragraph>
+        <h1 className="page-title">开处方</h1>
       </div>
 
       {/* 辅助查询错误提示：患者档案/药材库/库存加载失败时展示，不阻塞开方流程 */}
@@ -895,7 +890,7 @@ export default function PrescriptionPage() {
             onKeyDown={onSearchKeyDown}
             style={{ marginBottom: 4 }}
           />
-          <div style={{ fontSize: 11, color: 'var(--text-muted)', marginBottom: 6 }}>
+          <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 6 }}>
             ↑↓ 选择 · Enter 加药
           </div>
           <div ref={searchListRef}>
@@ -1055,7 +1050,7 @@ export default function PrescriptionPage() {
             footer={() => (
               <div style={{ textAlign: 'right', fontWeight: 600 }}>
                 合计（单剂 ¥{formatCents(totalAmountCents)} × {dosageCount} 帖）：
-                <Text type="danger">¥{formatCents(totalAmountCents * dosageCount)}</Text>
+                <Text strong>¥{formatCents(totalAmountCents * dosageCount)}</Text>
               </div>
             )}
           />

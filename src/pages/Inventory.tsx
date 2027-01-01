@@ -405,7 +405,7 @@ export default function InventoryPage() {
           dataIndex: 'category',
           key: 'category',
           width: 90,
-          render: (c: string) => (c ? <Tag color="blue">{c}</Tag> : '-'),
+          render: (c: string) => (c ? <Tag>{c}</Tag> : '-'),
         }]
       : []),
     ...(showXl
@@ -568,14 +568,7 @@ export default function InventoryPage() {
       dataIndex: 'type',
       key: 'type',
       width: 90,
-      render: (t: string) => {
-        const colorMap: Record<string, string> = {
-          '入库': 'green',
-          '出库': 'orange',
-          '退库': 'blue',
-        };
-        return <Tag color={colorMap[t] ?? 'default'}>{t}</Tag>;
-      },
+      render: (t: string) => <Tag>{t}</Tag>,
     },
     { title: '数量', dataIndex: 'quantity', key: 'quantity', width: 90, align: 'right' },
     {
@@ -609,9 +602,6 @@ export default function InventoryPage() {
     <div className="page-container">
       <div className="page-header">
         <h1 className="page-title">库存管理</h1>
-        <p className="page-subtitle">
-          按批次管理库存，入库录入批次号与效期，出库按近效期优先（FEFO）自动扣减
-        </p>
       </div>
 
       {/* 效期预警横幅 */}
@@ -640,27 +630,24 @@ export default function InventoryPage() {
       )}
 
       {/* 库存概览统计卡（统一 StatCard，深浅主题自动适配） */}
-      <div className="stat-grid" style={{ gridTemplateColumns: 'repeat(4, 1fr)', marginBottom: 16 }}>
+      <div className="stat-grid">
         <StatCard
           title="在库品种"
           value={stats.totalKinds}
           suffix="种"
           loading={isLoading}
-          variant="success"
         />
         <StatCard
           title="低库存预警"
           value={stats.lowCount}
           suffix="种"
           loading={isLoading}
-          variant={stats.lowCount > 0 ? 'warning' : 'default'}
         />
         <StatCard
           title="零库存"
           value={stats.zeroCount}
           suffix="种"
           loading={isLoading}
-          variant={stats.zeroCount > 0 ? 'warning' : 'default'}
         />
         <StatCard
           title="库存总价值"
@@ -668,7 +655,6 @@ export default function InventoryPage() {
           precision={2}
           prefix="¥"
           loading={isLoading}
-          variant="accent"
         />
       </div>
 

@@ -606,7 +606,6 @@ export default function SettingsPage() {
     <div className="page-container">
       <div className="page-header">
         <h1 className="page-title">系统设置</h1>
-        <p className="page-subtitle">管理数据备份、还原与软件更新</p>
       </div>
 
       {/* 诊所信息（打印处方笺抬头） */}
@@ -657,9 +656,6 @@ export default function SettingsPage() {
               onChange={(v) => setExpiryWarnDaysInput(String(v ?? 30))}
             />
           </Space>
-          <Text type="secondary" style={{ fontSize: 12 }}>
-            保存后新打印的处方笺会自动带上诊所抬头与联系方式；效期预警天数即时作用于库存页与首页预警。
-          </Text>
         </Space>
       </Card>
 
@@ -753,7 +749,7 @@ export default function SettingsPage() {
       <Card style={{ marginBottom: 16 }}>
         <Descriptions title="版本信息" column={2} size="small">
           <Descriptions.Item label="当前版本">
-            <Tag color="blue">v{APP_VERSION}</Tag>
+            <Tag>v{APP_VERSION}</Tag>
           </Descriptions.Item>
           <Descriptions.Item label="最新版本">
             {updateInfo ? (
@@ -893,7 +889,7 @@ export default function SettingsPage() {
             导出全量药材 CSV
           </Button>
         </Space>
-        <Paragraph type="secondary" style={{ marginTop: 12, marginBottom: 0, fontSize: 13 }}>
+        <Paragraph type="secondary" style={{ marginTop: 12, marginBottom: 0, fontSize: 14 }}>
           批量导入支持 CSV 格式，导入前请先下载模板核对字段；药材导出含全部字段，
           可用于数据备份或在 Excel 中批量维护后重新导入。
         </Paragraph>
@@ -936,7 +932,7 @@ export default function SettingsPage() {
           pagination={{ pageSize: 10, showSizeChanger: true }}
           locale={{ emptyText: <EmptyState title="暂无备份" description="点击上方按钮创建第一个备份" /> }}
         />
-        <Paragraph type="secondary" style={{ marginTop: 12, marginBottom: 0, fontSize: 13 }}>
+        <Paragraph type="secondary" style={{ marginTop: 12, marginBottom: 0, fontSize: 14 }}>
           备份文件保存在应用数据目录下的 <Text code>backups/</Text> 子目录中。
           还原将用备份覆盖当前数据库，建议操作前先创建新备份。
         </Paragraph>

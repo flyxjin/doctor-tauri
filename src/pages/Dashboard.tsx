@@ -110,7 +110,6 @@ export default function Dashboard() {
       <div className="page-header-flex">
         <div className="page-header">
           <h1 className="page-title">首页概览</h1>
-          <p className="page-subtitle">系统关键指标与待办事项一览</p>
         </div>
         <Tooltip title="手动刷新看板数据">
           <Button
@@ -132,9 +131,9 @@ export default function Dashboard() {
         />
       )}
 
-      {/* 今日概览：突出展示当日业绩 */}
+      {/* 今日概览：当日处方与销售收入 */}
       <div className="today-banner">
-        <div className="today-banner-label">今日概览</div>
+        <div className="today-banner-label">今日</div>
         <div className="today-banner-stats">
           <div className="today-banner-item">
             <span className="today-banner-num">
@@ -160,7 +159,6 @@ export default function Dashboard() {
               title="药材种类"
               value={data?.medicine_count ?? 0}
               loading={isLoading}
-              variant="success"
               onClick={() => navigate('/medicines')}
             />
           </div>
@@ -183,7 +181,6 @@ export default function Dashboard() {
               precision={2}
               prefix="¥"
               loading={isLoading}
-              variant="accent"
               onClick={() => navigate('/inventory')}
             />
           </div>
@@ -194,7 +191,6 @@ export default function Dashboard() {
               title="低库存预警"
               value={data?.low_stock_count ?? 0}
               loading={isLoading}
-              variant={data && data.low_stock_count > 0 ? 'warning' : 'default'}
               onClick={() => navigate('/inventory')}
             />
           </div>
@@ -203,7 +199,6 @@ export default function Dashboard() {
 
       {/* 快捷操作入口 */}
       <div className="quick-actions">
-        <div className="quick-actions-title">快捷操作</div>
         <Space size={[12, 12]} wrap>
           <Button
             type="primary"
@@ -263,9 +258,6 @@ export default function Dashboard() {
             <Tag color="red" style={{ marginLeft: 8 }}>
               {data.follow_ups.length} 人
             </Tag>
-            <span style={{ marginLeft: 12, fontSize: 12, fontWeight: 400, color: 'var(--text-muted)' }}>
-              按开方时设定的复诊天数提醒（含逾期）；复诊后开新方会自动清除旧提醒
-            </span>
           </div>
           <Table<FollowUpItem>
             rowKey="prescription_id"
@@ -278,7 +270,7 @@ export default function Dashboard() {
         </div>
       )}
 
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
+      <div className="two-col-grid">
         <div className="table-card">
           <div className="table-title">
             低库存预警

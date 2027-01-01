@@ -17,7 +17,6 @@ import {
   Space,
   Statistic,
   Table,
-  Tag,
   Tooltip,
   Typography,
 } from 'antd';
@@ -151,7 +150,7 @@ export default function Patients() {
       dataIndex: 'gender',
       key: 'gender',
       width: 70,
-      render: (g: string) => (g ? <Tag color={g === '男' ? 'blue' : 'pink'}>{g}</Tag> : '-'),
+      render: (g: string) => g || '-',
     },
     { title: '年龄', dataIndex: 'age', key: 'age', width: 70, render: (a: number | null) => a ?? '-' },
     { title: '电话', dataIndex: 'phone', key: 'phone', width: 130 },
@@ -219,7 +218,6 @@ export default function Patients() {
     <div className="page-container">
       <div className="page-header">
         <h1 className="page-title">客户管理</h1>
-        <p className="page-subtitle">维护患者档案：基本信息、过敏史、既往病史，关联查看处方历史与消费统计</p>
       </div>
 
       {/* 统计卡片：复用统一 StatCard（深浅主题自动适配） */}
@@ -229,7 +227,6 @@ export default function Patients() {
           value={data?.length ?? 0}
           suffix="人"
           loading={isLoading}
-          variant="success"
         />
         {/* 过敏史患者是中药处方安全的关键提示指标，单独统计便于复诊时快速核对 */}
         <StatCard
@@ -237,7 +234,6 @@ export default function Patients() {
           value={(data ?? []).filter((p) => p.allergy && p.allergy.trim()).length}
           suffix="人"
           loading={isLoading}
-          variant="warning"
         />
       </div>
 
@@ -439,11 +435,7 @@ function PatientDetailDrawer({ patient, onClose }: PatientDetailDrawerProps) {
       key: 'total_amount_cents',
       width: 110,
       align: 'right',
-      render: (v: number) => (
-        <Tag color="blue" style={{ borderRadius: 4 }}>
-          ¥{formatCents(v)}
-        </Tag>
-      ),
+      render: (v: number) => `¥${formatCents(v)}`,
     },
     { title: '开方人', dataIndex: 'created_by', key: 'created_by', width: 100 },
     { title: '时间', dataIndex: 'created_at', key: 'created_at', width: 160 },
@@ -532,7 +524,6 @@ function PatientDetailDrawer({ patient, onClose }: PatientDetailDrawerProps) {
                 precision={2}
                 prefix="¥"
                 loading={loadingStats}
-                valueStyle={{ color: 'var(--danger-color)' }}
               />
             </Col>
             <Col span={6}>

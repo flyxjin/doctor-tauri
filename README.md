@@ -1,4 +1,4 @@
-# 中药材销售管理系统 V1.24.0
+# 中药材销售管理系统 V1.24.1
 
 > 面向中医诊所 / 中药房的桌面端开方与销售管理软件，内置 488 味药材库、169 张经典方剂模板、十八反十九畏配伍禁忌实时预警、患者过敏史冲突检测、批次效期 FEFO 出库、收款登记与日结冲正。
 
@@ -61,7 +61,7 @@ npm run tauri:build
 ```
 
 产物位置：
-- **NSIS 安装包**：`src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/中药材销售管理系统_1.24.0_x64-setup.exe`（约 3 MB）
+- **NSIS 安装包**：`src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/中药材销售管理系统_1.24.1_x64-setup.exe`（约 3 MB）
 - **便携 EXE**：`src-tauri/target/x86_64-pc-windows-msvc/release/medicine-system.exe`（约 7 MB）
 
 > NSIS 安装包采用 `currentUser` 模式（v1.12.0 起），安装到当前用户的应用目录（**无需管理员权限**，更新全程免 UAC 弹窗），简体中文向导，支持 `/S` 静默安装参数。旧版（v1.11.0 及之前）为 `perMachine` 全机安装，升级后软件会自动检测旧版残留并引导清理。

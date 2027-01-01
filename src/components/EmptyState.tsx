@@ -41,7 +41,7 @@ export default function EmptyState({
           {/* 使用主题变量，深色模式下保持可读 */}
           <div style={{ color: 'var(--text-color)', fontWeight: 500, fontSize: 14 }}>{title}</div>
           {description && (
-            <div style={{ color: 'var(--text-muted)', fontSize: 13, marginTop: 4 }}>
+            <div style={{ color: 'var(--text-muted)', fontSize: 12, marginTop: 4 }}>
               {description}
             </div>
           )}

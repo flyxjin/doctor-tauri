@@ -6,7 +6,6 @@ import {
   DatePicker,
   Space,
   Table,
-  Tag,
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import { ExportOutlined } from '@ant-design/icons';
@@ -93,7 +92,7 @@ export default function StatisticsPage() {
       key: 'prescription_count',
       width: 100,
       align: 'right',
-      render: (v: number) => <Tag color="blue">{v}</Tag>,
+      render: (v: number) => v,
     },
     {
       title: '总金额',
@@ -157,10 +156,7 @@ export default function StatisticsPage() {
       title: '排名',
       key: 'rank',
       width: 70,
-      render: (_v, _r, i) => {
-        const color = i < 3 ? ['#dc2626', '#ea580c', '#d97706'][i] : '#6b7280';
-        return <Tag color={color}>{i + 1}</Tag>;
-      },
+      render: (_v, _r, i) => i + 1,
     },
     { title: '药材', dataIndex: 'medicine_name', key: 'medicine_name' },
     {
@@ -200,7 +196,6 @@ export default function StatisticsPage() {
     <div className="page-container">
       <div className="page-header">
         <h1 className="page-title">销售统计</h1>
-        <p className="page-subtitle">按时间范围统计销售情况、热销药材与每日趋势</p>
       </div>
 
       <Space style={{ marginBottom: 16 }} wrap>
@@ -247,13 +242,11 @@ export default function StatisticsPage() {
           precision={2}
           prefix="¥"
           loading={isLoading}
-          variant="accent"
         />
         <StatCard
           title="涉及药材味数"
           value={data?.summary.medicine_kinds ?? 0}
           loading={isLoading}
-          variant="success"
         />
         <StatCard
           title="客单价"
@@ -264,7 +257,7 @@ export default function StatisticsPage() {
         />
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
+      <div className="two-col-grid">
         <div className="table-card">
           <div className="table-title">热销药材 TOP 10</div>
           <Table<TopMedicine>

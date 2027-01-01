@@ -6,24 +6,21 @@ export interface StatCardProps {
   precision?: number;
   prefix?: string;
   suffix?: string;
-  variant?: 'default' | 'accent' | 'success' | 'warning';
   loading?: boolean;
   /** 点击回调；传入后卡片变为可点击样式（用于跳转关联页面） */
   onClick?: () => void;
 }
 
-/** 东方本草风格统计卡片 */
+/** 统计卡片 */
 export default function StatCard({
   title,
   value,
   precision,
   prefix,
   suffix,
-  variant = 'default',
   loading,
   onClick,
 }: StatCardProps) {
-  const variantClass = variant !== 'default' ? ` ${variant}` : '';
   const clickableClass = onClick ? ' clickable' : '';
 
   const formatValue = () => {
@@ -34,7 +31,7 @@ export default function StatCard({
 
   return (
     <div
-      className={`tcm-stat-card${variantClass}${clickableClass}`}
+      className={`tcm-stat-card${clickableClass}`}
       onClick={onClick}
       role={onClick ? 'button' : undefined}
       tabIndex={onClick ? 0 : undefined}

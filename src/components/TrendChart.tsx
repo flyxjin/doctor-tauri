@@ -90,7 +90,7 @@ export default function TrendChart<T extends object>({
           alignItems: 'center',
           justifyContent: 'center',
           color: 'var(--text-muted)',
-          fontSize: 13,
+          fontSize: 14,
         }}
       >
         暂无数据
@@ -129,7 +129,7 @@ export default function TrendChart<T extends object>({
                     x={padding.left - 8}
                     y={y + 4}
                     textAnchor="end"
-                    fontSize={11}
+                    fontSize={12}
                     style={{ fill: 'var(--text-muted)' }}
                   >
                     {formatTick(value, config[0].isCurrency)}
@@ -151,7 +151,7 @@ export default function TrendChart<T extends object>({
               x={x}
               y={padding.top + innerH + 18}
               textAnchor="middle"
-              fontSize={11}
+              fontSize={12}
               style={{ fill: 'var(--text-muted)' }}
             >
               {label}
@@ -219,7 +219,7 @@ export default function TrendChart<T extends object>({
             <text
               x={padding.left + i * 120 + 16}
               y={9}
-              fontSize={11}
+              fontSize={12}
               style={{ fill: 'var(--text-secondary)' }}
             >
               {line.name}

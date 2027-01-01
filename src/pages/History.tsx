@@ -292,11 +292,7 @@ export default function HistoryPage() {
       key: 'total_amount_cents',
       width: 110,
       align: 'right' as const,
-      render: (v: number) => (
-        <Tag color="blue" style={{ borderRadius: 4 }}>
-          ¥{formatCents(v)}
-        </Tag>
-      ),
+      render: (v: number) => `¥${formatCents(v)}`,
     },
     {
       title: '收款',
@@ -450,11 +446,10 @@ export default function HistoryPage() {
     <div className="page-container">
       <div className="page-header">
         <h1 className="page-title">处方历史</h1>
-        <p className="page-subtitle">查询历史处方、查看明细、导出报表</p>
       </div>
 
       {/* 汇总统计（卡片化，与页面整体风格一致） */}
-      <div className="quick-actions" style={{ display: 'flex', gap: 48 }}>
+      <div className="quick-actions" style={{ display: 'flex', gap: 48, flexWrap: 'wrap' }}>
         <Statistic title="处方数" value={summary.count} loading={isLoading} />
         <Statistic title="总味数" value={summary.totalItems} loading={isLoading} />
         <Statistic
@@ -463,7 +458,6 @@ export default function HistoryPage() {
           precision={2}
           prefix="¥"
           loading={isLoading}
-          valueStyle={{ color: 'var(--danger-color)' }}
         />
       </div>
 
@@ -638,9 +632,7 @@ export default function HistoryPage() {
                 {detail.created_by || '-'}
               </Descriptions.Item>
               <Descriptions.Item label="总金额" span={1}>
-                <Tag color="blue" style={{ borderRadius: 4 }}>
-                  ¥{formatCents(detail.total_amount_cents)}
-                </Tag>
+                ¥{formatCents(detail.total_amount_cents)}
               </Descriptions.Item>
               <Descriptions.Item label="诊断" span={2}>
                 {detail.diagnosis || '-'}
@@ -761,7 +753,7 @@ export default function HistoryPage() {
                 <Tag color="red">作废 {settlement.voided_count} 笔 · ¥{formatCents(settlement.voided_total_cents)}</Tag>
               )}
               {settlement.by_method.map((m) => (
-                <Tag key={m.method} color="blue">
+                <Tag key={m.method}>
                   {paymentLabel(m.method)} {m.count} 笔 · ¥{formatCents(m.total_amount_cents)}
                 </Tag>
               ))}

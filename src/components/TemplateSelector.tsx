@@ -91,7 +91,7 @@ export default function TemplateSelector({ open, onClose, onSelect }: Props) {
           style={{
             fontFamily: 'var(--font-display)',
             fontWeight: 600,
-            fontSize: 15,
+            fontSize: 14,
           }}
         >
           {item.name}

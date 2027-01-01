@@ -37,11 +37,6 @@
   --danger-color: #DC2626;
   --danger-light: #FEF2F2;
 
-  /* 阴影：低透明度分层软阴影 */
-  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
-  --shadow-md: 0 1px 2px rgba(15, 23, 42, 0.04), 0 2px 8px rgba(15, 23, 42, 0.06);
-  --shadow-lg: 0 4px 12px rgba(15, 23, 42, 0.08), 0 12px 28px rgba(15, 23, 42, 0.08);
-
   /* 字体：现代无衬线栈（弃用宋体标题） */
   --font-display: -apple-system, 'PingFang SC', 'HarmonyOS Sans SC', 'MiSans', 'Microsoft YaHei UI', 'Segoe UI', sans-serif;
   --font-body: -apple-system, 'PingFang SC', 'HarmonyOS Sans SC', 'MiSans', 'Microsoft YaHei UI', 'Segoe UI', sans-serif;
@@ -94,10 +89,6 @@
   --danger-color: #F87171;
   --danger-light: rgba(248, 113, 113, 0.12);
 
-  /* 阴影：深色底加深 */
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
-  --shadow-md: 0 1px 2px rgba(0, 0, 0, 0.35), 0 2px 8px rgba(0, 0, 0, 0.3);
-  --shadow-lg: 0 4px 12px rgba(0, 0, 0, 0.4), 0 12px 28px rgba(0, 0, 0, 0.35);
 }
 
 /* 深色模式：库存预警行高亮改用低亮度色块 */
@@ -144,28 +135,19 @@ body,
    ============================================================ */
 
 .page-container {
-  padding: 28px 32px;
-  animation: fadeInUp 0.2s ease;
+  padding: 24px 32px;
 }
 
 .page-header {
-  margin-bottom: 28px;
+  margin-bottom: 20px;
 }
 
 .page-title {
   font-family: var(--font-display);
   font-size: 24px;
   font-weight: 600;
-  margin: 0 0 6px 0;
-  color: var(--text-color);
-  letter-spacing: 0.5px;
-}
-
-.page-subtitle {
-  font-size: 13px;
-  color: var(--text-muted);
   margin: 0;
-  letter-spacing: 0.3px;
+  color: var(--text-color);
 }
 
 /* 页头带右侧操作区（刷新按钮等），保持标题/副标题左对齐 */
@@ -188,34 +170,34 @@ body,
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
   gap: 16px;
-  margin-bottom: 28px;
+  margin-bottom: 24px;
 }
 
-/* 今日概览横幅：突出当日业绩 */
+/* 今日概览：平铺信息条，不使用渐变与发光 */
 .today-banner {
-  background: linear-gradient(135deg, #10b981 0%, #047857 100%);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-color);
   border-radius: var(--radius-lg);
-  padding: 18px 28px;
+  padding: 14px 20px;
   margin-bottom: 20px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  box-shadow: var(--shadow-md);
+  gap: 16px;
+  flex-wrap: wrap;
 }
 
 .today-banner-label {
   font-family: var(--font-display);
-  font-size: 16px;
+  font-size: 14px;
   font-weight: 600;
-  color: var(--text-inverse);
-  letter-spacing: 1px;
-  opacity: 0.9;
+  color: var(--text-secondary);
 }
 
 .today-banner-stats {
   display: flex;
   align-items: center;
-  gap: 32px;
+  gap: 24px;
 }
 
 .today-banner-item {
@@ -226,49 +208,28 @@ body,
 
 .today-banner-num {
   font-family: var(--font-display);
-  font-size: 28px;
-  font-weight: 700;
-  color: #ffffff;
-  letter-spacing: 0.5px;
+  font-size: 24px;
+  font-weight: 600;
+  color: var(--text-color);
   font-variant-numeric: tabular-nums;
 }
 
 .today-banner-unit {
-  font-size: 13px;
-  color: rgba(255, 255, 255, 0.78);
+  font-size: 12px;
+  color: var(--text-muted);
 }
 
 .today-banner-divider {
   width: 1px;
-  height: 32px;
-  background: rgba(255, 255, 255, 0.25);
+  height: 24px;
+  background: var(--border-color);
 }
 
 .tcm-stat-card {
   background: var(--bg-elevated);
   border-radius: var(--radius-lg);
-  padding: 20px 24px;
-  box-shadow: var(--shadow-md);
-  border: 1px solid var(--border-light);
-  transition: transform var(--transition), box-shadow var(--transition);
-  position: relative;
-  overflow: hidden;
-}
-
-.tcm-stat-card::before {
-  content: '';
-  position: absolute;
-  top: 0;
-  left: 0;
-  width: 4px;
-  height: 100%;
-  background: var(--primary-color);
-  opacity: 0.8;
-}
-
-.tcm-stat-card:hover {
-  transform: translateY(-2px);
-  box-shadow: var(--shadow-lg);
+  padding: 16px 20px;
+  border: 1px solid var(--border-color);
 }
 
 /* 可点击统计卡片：指针样式 + 键盘聚焦轮廓 */
@@ -281,37 +242,24 @@ body,
   outline-offset: 2px;
 }
 
-.tcm-stat-card.accent::before {
-  background: var(--accent-color);
-}
-
-.tcm-stat-card.success::before {
-  background: var(--success-color);
-}
-
-.tcm-stat-card.warning::before {
-  background: var(--warning-color);
-}
-
 .tcm-stat-card .stat-label {
-  font-size: 13px;
+  font-size: 12px;
   color: var(--text-muted);
-  margin-bottom: 8px;
-  letter-spacing: 0.5px;
+  margin-bottom: 6px;
 }
 
 .tcm-stat-card .stat-value {
   font-family: var(--font-display);
-  font-size: 32px;
+  font-size: 24px;
   font-weight: 600;
   color: var(--text-color);
   line-height: 1.2;
 }
 
 .tcm-stat-card .stat-prefix {
-  font-size: 18px;
+  font-size: 14px;
   font-weight: 400;
-  margin-right: 4px;
+  margin-right: 2px;
   color: var(--text-secondary);
 }
 
@@ -322,9 +270,14 @@ body,
 .table-card {
   background: var(--bg-elevated);
   border-radius: var(--radius-lg);
-  padding: 20px 24px;
-  box-shadow: var(--shadow-sm);
-  border: 1px solid var(--border-light);
+  padding: 16px 20px;
+  border: 1px solid var(--border-color);
+  min-width: 0;
+}
+
+/* 表格在窄容器内横向滚动，不撑破卡片 */
+.table-card .ant-table-content {
+  overflow-x: auto;
 }
 
 .table-card .table-title {
@@ -332,12 +285,23 @@ body,
   font-size: 16px;
   font-weight: 600;
   color: var(--text-color);
-  margin-bottom: 16px;
-  padding-bottom: 12px;
+  margin-bottom: 12px;
+  padding-bottom: 10px;
   border-bottom: 1px solid var(--border-light);
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+/* 双栏卡片布局：窄屏自动堆叠 */
+.two-col-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+}
+
+.two-col-grid > * {
+  min-width: 0;
 }
 
 /* ============================================================
@@ -347,24 +311,14 @@ body,
 .quick-actions {
   background: var(--bg-elevated);
   border-radius: var(--radius-lg);
-  padding: 16px 24px;
+  padding: 12px 16px;
   margin-bottom: 20px;
-  box-shadow: var(--shadow-sm);
-  border: 1px solid var(--border-light);
-}
-
-.quick-actions-title {
-  font-family: var(--font-display);
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--text-secondary);
-  margin-bottom: 12px;
-  letter-spacing: 0.5px;
+  border: 1px solid var(--border-color);
 }
 
 .quick-actions .ant-btn-large {
-  height: 44px;
-  padding-inline: 20px;
+  height: 40px;
+  padding-inline: 16px;
   font-size: 14px;
   border-radius: var(--radius-md);
 }
@@ -414,16 +368,15 @@ body,
   width: 32px;
   height: 32px;
   border-radius: 9px;
-  background: linear-gradient(135deg, #10b981, #047857);
+  background: #047857;
   display: flex;
   align-items: center;
   justify-content: center;
   font-family: var(--font-display);
-  font-size: 17px;
+  font-size: 16px;
   font-weight: 700;
   color: #ffffff;
   flex-shrink: 0;
-  box-shadow: 0 2px 6px rgba(5, 150, 105, 0.35);
 }
 
 .tcm-logo-text {
@@ -461,9 +414,14 @@ body,
 /* 分组标题样式 */
 .tcm-sider .ant-menu-item-group-title {
   color: var(--text-muted) !important;
-  font-size: 11px !important;
-  letter-spacing: 1px;
+  font-size: 12px !important;
   padding-left: 16px !important;
+}
+
+/* 折叠态子菜单只保留图标：隐藏文字与展开箭头，避免文字被裁切成半个字 */
+.tcm-sider.ant-layout-sider-collapsed .ant-menu-submenu-title .ant-menu-title-content,
+.tcm-sider.ant-layout-sider-collapsed .ant-menu-submenu-title .ant-menu-submenu-arrow {
+  display: none;
 }
 
 /* 分组子菜单标题 */
@@ -528,17 +486,9 @@ body,
   height: 56px !important;
 }
 
-.tcm-header-title {
-  font-family: var(--font-display);
-  font-size: 16px;
-  font-weight: 600;
-  color: var(--text-color);
-}
-
 .tcm-header-date {
   font-size: 12px;
   color: var(--text-muted);
-  letter-spacing: 0.5px;
 }
 
 /* ============================================================
@@ -548,14 +498,6 @@ body,
 .low-stock-tag {
   color: var(--danger-color);
   font-weight: 600;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.low-stock-tag::before {
-  content: '●';
-  font-size: 8px;
 }
 
 /* ============================================================
@@ -587,7 +529,6 @@ body,
   height: 100%;
   display: flex;
   flex-direction: column;
-  animation: fadeIn 0.2s ease;
 }
 
 .prescription-layout {
@@ -603,8 +544,7 @@ body,
   border-radius: var(--radius-lg);
   padding: 16px;
   overflow: auto;
-  box-shadow: var(--shadow-sm);
-  border: 1px solid var(--border-light);
+  border: 1px solid var(--border-color);
 }
 
 .prescription-edit-panel {
@@ -612,8 +552,7 @@ body,
   border-radius: var(--radius-lg);
   padding: 20px 24px;
   overflow: auto;
-  box-shadow: var(--shadow-sm);
-  border: 1px solid var(--border-light);
+  border: 1px solid var(--border-color);
 }
 
 /* ============================================================
@@ -642,7 +581,7 @@ body,
 .medicine-search-item .name {
   font-family: var(--font-display);
   font-weight: 500;
-  font-size: 15px;
+  font-size: 14px;
   color: var(--text-color);
 }
 
@@ -688,7 +627,7 @@ body,
   font-weight: 600 !important;
   color: var(--text-secondary) !important;
   border-bottom: 1px solid var(--border-color) !important;
-  font-size: 13px !important;
+  font-size: 12px !important;
 }
 
 .ant-table-tbody > tr > td {
@@ -727,12 +666,19 @@ body,
 .ant-btn-primary {
   background: var(--primary-color) !important;
   border-color: var(--primary-color) !important;
-  box-shadow: 0 2px 4px rgba(45, 95, 63, 0.15) !important;
 }
 
 .ant-btn-primary:hover {
   background: var(--primary-hover) !important;
   border-color: var(--primary-hover) !important;
+}
+
+/* 禁用态：灰底灰字，避免实心主色按钮看起来仍可点击 */
+.ant-btn-primary:disabled,
+.ant-btn-primary.ant-btn-disabled {
+  background: var(--border-color) !important;
+  border-color: var(--border-color) !important;
+  color: var(--text-muted) !important;
 }
 
 /* 深色模式下实心主按钮压暗保证白字对比度（WCAG AA ≥4.5:1） */
@@ -765,7 +711,7 @@ body,
 .ant-input-affix-wrapper-focused,
 .ant-select-focused .ant-select-selector {
   border-color: var(--primary-color) !important;
-  box-shadow: 0 0 0 2px rgba(45, 95, 63, 0.1) !important;
+  box-shadow: 0 0 0 2px rgba(5, 150, 105, 0.15) !important;
 }
 
 /* 分页 */
@@ -785,7 +731,7 @@ body,
 
 /* 统计数值 */
 .ant-statistic-title {
-  font-size: 13px !important;
+  font-size: 12px !important;
   color: var(--text-muted) !important;
 }
 
@@ -805,36 +751,6 @@ body,
 }
 
 /* ============================================================
-   动画
-   ============================================================ */
-
-@keyframes fadeInUp {
-  from {
-    opacity: 0;
-    transform: translateY(8px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-/* 纯淡入：无位移，用于 height:100% 的满高页面（位移会在内容区底部瞬时溢出） */
-@keyframes fadeIn {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
-}
-
-@keyframes pulse {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.6; }
-}
-
-/* ============================================================
    响应式
    ============================================================ */
 
@@ -845,6 +761,10 @@ body,
 }
 
 @media (max-width: 768px) {
+  .two-col-grid {
+    grid-template-columns: 1fr;
+  }
+
   .prescription-layout {
     grid-template-columns: 1fr;
   }
@@ -855,5 +775,37 @@ body,
 
   .page-container {
     padding: 16px;
+  }
+
+  .tcm-header {
+    padding: 0 12px !important;
+  }
+
+  .tcm-header-date {
+    display: none;
+  }
+
+  .today-banner-stats {
+    gap: 16px;
+  }
+
+  /* 窄屏下固定宽度的输入控件不超过容器 */
+  .ant-space-item {
+    max-width: 100%;
+    min-width: 0;
+  }
+
+  .ant-input,
+  .ant-input-group-wrapper,
+  .ant-input-affix-wrapper,
+  .ant-picker,
+  .ant-select,
+  .ant-input-number {
+    max-width: 100%;
+  }
+
+  /* 药材检索列表限高，避免把右侧处方编辑区推到屏幕外 */
+  .prescription-search-panel {
+    max-height: 360px;
   }
 }

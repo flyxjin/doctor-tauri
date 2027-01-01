@@ -191,7 +191,7 @@ export default function MedicineList() {
       dataIndex: 'category',
       key: 'category',
       width: 100,
-      render: (c: string) => (c ? <Tag color="blue">{c}</Tag> : '-'),
+      render: (c: string) => (c ? <Tag>{c}</Tag> : '-'),
     },
     { title: '性味', key: 'nature_taste', width: 100, render: (_v, r) => `${r.nature ?? ''} ${r.taste ?? ''}`.trim() || '-' },
     { title: '功效', dataIndex: 'efficacy', key: 'efficacy', ellipsis: { showTitle: true } },
@@ -272,7 +272,6 @@ export default function MedicineList() {
     <div className="page-container">
       <div className="page-header">
         <h1 className="page-title">药材管理</h1>
-        <p className="page-subtitle">维护药材基础信息：性味、归经、功效、用法用量、禁忌等</p>
       </div>
 
       <div className="table-card">
@@ -464,7 +463,7 @@ export default function MedicineList() {
             </Descriptions.Item>
             <Descriptions.Item label="分类">
               {detailMedicine.category ? (
-                <Tag color="blue">{detailMedicine.category}</Tag>
+                <Tag>{detailMedicine.category}</Tag>
               ) : (
                 '-'
               )}

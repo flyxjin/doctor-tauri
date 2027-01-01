@@ -62,7 +62,7 @@ const cargoOut = cargoSrc.replace(
 if (cargoSrc === cargoOut) {
   console.log('[sync-version] Cargo.toml: 已是最新');
 } else {
-  applyChange('Cargo.toml', 'crate version', cargoOut);
+  applyChange('src-tauri/Cargo.toml', 'crate version', cargoOut);
 }
 
 // 2 & 3. install.bat (根目录 + distrib/)

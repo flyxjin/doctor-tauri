@@ -24,6 +24,8 @@ import {
   BarChartOutlined,
   ImportOutlined,
   SettingOutlined,
+  ShopOutlined,
+  AppstoreOutlined,
   MenuFoldOutlined,
   MenuUnfoldOutlined,
   BulbOutlined,
@@ -83,11 +85,13 @@ const MENU_GROUPS = [
   {
     key: 'grp-business',
     label: '业务',
+    icon: <ShopOutlined />,
     children: ['/prescription', '/patients', '/history'],
   },
   {
     key: 'grp-data',
     label: '数据',
+    icon: <AppstoreOutlined />,
     children: ['/medicines', '/inventory', '/statistics', '/batch-import'],
   },
 ] as const;
@@ -468,6 +472,7 @@ export default function MainLayout() {
       },
       ...MENU_GROUPS.map((g) => ({
         key: g.key,
+        icon: g.icon,
         label: g.label,
         children: g.children.map((k) => ({
           key: k,
@@ -485,14 +490,13 @@ export default function MainLayout() {
     // NAV_ITEMS/MENU_GROUPS 为模块级常量，无需入依赖；跳转统一走 Menu onClick（navigateWithGuard）
   }, []);
 
-  const currentLabel = NAV_ITEMS.find((item) => item.key === selectedKey)?.label ?? '首页概览';
-
   return (
     // 高度锁定为视口：滚动只发生在 Content 内，侧边栏/顶栏保持固定
     <Layout style={{ height: '100vh', overflow: 'hidden' }}>
       <Sider
         width={208}
         collapsedWidth={64}
+        breakpoint="md"
         collapsible
         collapsed={collapsed}
         onCollapse={setCollapsed}
@@ -529,7 +533,6 @@ export default function MainLayout() {
               onClick={() => setCollapsed(!collapsed)}
               className="tcm-collapse-btn"
             />
-            <span className="tcm-header-title">{currentLabel}</span>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
             <span className="tcm-header-date">{formatToday()}</span>
@@ -571,7 +574,7 @@ export default function MainLayout() {
           }}
         >
           <Spin size="large" />
-          <div style={{ marginTop: 16, fontSize: 15 }}>正在静默安装新版本并退出...</div>
+          <div style={{ marginTop: 16, fontSize: 14 }}>正在静默安装新版本并退出...</div>
           <div style={{ marginTop: 4, fontSize: 12, opacity: 0.7 }}>请勿关闭程序</div>
         </div>
       )}
