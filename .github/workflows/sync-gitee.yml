@@ -1,0 +1,58 @@
+name: Sync to Gitee
+
+# GitHub 为主仓库：master 分支 CI 通过后，自动把 master 与 v* 标签同步到 Gitee 镜像。
+# 发布时的 tag 由 release.yml 在创建 Gitee Release 前同步，保证 Release 指向正确提交。
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [master]
+  workflow_dispatch:
+
+# 同一时刻只保留最新一次同步
+concurrency:
+  group: sync-gitee
+  cancel-in-progress: true
+
+jobs:
+  sync:
+    # 只响应 master 的 push 触发的 CI（排除 PR 触发的 CI）；手动触发直接执行
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          ref: ${{ github.event.workflow_run.head_sha || github.ref }}
+
+      - name: 检查 Gitee 凭据
+        id: gitee
+        shell: bash
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+        run: |
+          if [ -n "$GITEE_TOKEN" ]; then
+            echo "has_token=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_token=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 同步 master 与 v* 标签到 Gitee
+        if: steps.gitee.outputs.has_token == 'true'
+        shell: bash
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          set -euo pipefail
+          # 前提：Gitee 仓库允许推送（不能是「从 GitHub 定时拉取」的只读镜像）
+          remote="https://flyxjin:${GITEE_TOKEN}@gitee.com/flyxjin/doctor-tauri.git"
+          git push --force "$remote" HEAD:refs/heads/master
+          git push --force "$remote" "refs/tags/v*:refs/tags/v*"
+          echo "已同步 master ($(git rev-parse --short HEAD)) 与 v* 标签到 Gitee"
+
+      - name: 未配置 GITEE_TOKEN
+        if: steps.gitee.outputs.has_token != 'true'
+        shell: bash
+        run: echo "::warning::未配置 GITEE_TOKEN，跳过 Gitee 同步"

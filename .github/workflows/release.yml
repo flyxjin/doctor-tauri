@@ -26,6 +26,34 @@ jobs:
 
     steps:
       - uses: actions/checkout@v5
+        with:
+          # 手动触发时按输入的 tag 检出，保证构建的是该 tag 对应的提交
+          ref: ${{ inputs.tag || github.ref }}
+          fetch-depth: 0
+          fetch-tags: true
+
+      # 发布说明唯一来源：CHANGELOG.md 对应版本条目，GitHub 与 Gitee 共用
+      - name: 提取 CHANGELOG 发布说明
+        shell: pwsh
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          $tag = $env:TAG
+          $version = $tag.TrimStart('v')
+          $notes = "Release $tag"
+          if (Test-Path "CHANGELOG.md") {
+            $lines = Get-Content "CHANGELOG.md" -Encoding UTF8
+            $start = -1
+            for ($i = 0; $i -lt $lines.Count; $i++) { if ($lines[$i].StartsWith("## [$version]")) { $start = $i; break } }
+            if ($start -ge 0) {
+              $end = $lines.Count
+              for ($j = $start + 1; $j -lt $lines.Count; $j++) { if ($lines[$j].StartsWith("## [") -or $lines[$j] -match '^---\s*$') { $end = $j; break } }
+              $extracted = ($lines[$start..($end - 1)] -join "`n").Trim()
+              if ($extracted) { $notes = $extracted }
+            }
+          }
+          Set-Content -Path "$env:GITHUB_WORKSPACE\release-notes.md" -Value $notes -Encoding utf8
+          Write-Host "发布说明已写入 release-notes.md（$($notes.Length) 字符）"
 
       - name: 安装 Node.js
         uses: actions/setup-node@v5
@@ -144,7 +172,7 @@ jobs:
       - name: 上传构建产物到 GitHub Actions Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: medicine-system-tauri-setup-${{ github.ref_name }}
+          name: medicine-system-tauri-setup-${{ inputs.tag || github.ref_name }}
           path: |
             src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*_x64-setup.exe
             src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*_x64-setup.exe.sha256
@@ -157,19 +185,20 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.tag || github.ref_name }}
+          body_path: release-notes.md
+          overwrite_files: true
           files: |
             src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*_x64-setup.exe
             src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*_x64-setup.exe.sha256
             src-tauri/target/x86_64-pc-windows-msvc/release/medicine-system.exe
             src-tauri/target/x86_64-pc-windows-msvc/release/medicine-system.exe.sha256
-          generate_release_notes: true
           draft: false
           prerelease: false
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       # 同步发布到 Gitee（客户端 updater 读 Gitee releases/latest）。
-      # 前提：仓库镜像到 GitHub，并在 GitHub 仓库 Secrets 配置 GITEE_TOKEN
+      # 前提：GitHub 为主仓库、Gitee 为可推送的镜像仓库，并在 GitHub Secrets 配置 GITEE_TOKEN
       # （Gitee 私人令牌，权限勾选 projects）。未配置时此步骤自动跳过。
       - name: 检查 Gitee 凭据
         id: gitee
@@ -184,33 +213,33 @@ jobs:
         env:
           GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
           GITEE_TAG: ${{ inputs.tag || github.ref_name }}
+          GIT_TERMINAL_PROMPT: '0'
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
           $tag = $env:GITEE_TAG
-          $version = $tag.TrimStart('v')
+          $repo = "flyxjin/doctor-tauri"
+          $api = "https://gitee.com/api/v5/repos/$repo"
           $headers = @{ Authorization = "Bearer $env:GITEE_TOKEN" }
 
-          # 从 CHANGELOG.md 提取该版本发布说明。
-          # Gitee 创建 Release 必填 body 字段（发布说明），缺失报 400 "body is missing"；
-          # 本地 release.mjs 一直携带该字段故能成功，CI 此前三次失败均因漏传。
-          $notes = "Release $tag"
-          if (Test-Path "CHANGELOG.md") {
-            $lines = Get-Content "CHANGELOG.md" -Encoding UTF8
-            $start = -1
-            for ($i = 0; $i -lt $lines.Count; $i++) { if ($lines[$i].StartsWith("## [$version]")) { $start = $i; break } }
-            if ($start -ge 0) {
-              $end = $lines.Count
-              for ($j = $start + 1; $j -lt $lines.Count; $j++) { if ($lines[$j].StartsWith("## [") -or $lines[$j] -match '^---\s*$') { $end = $j; break } }
-              $extracted = ($lines[$start..($end - 1)] -join "`n").Trim()
-              if ($extracted) { $notes = $extracted }
-            }
-          }
+          # 发布说明沿用「提取 CHANGELOG 发布说明」步骤的产物（GitHub / Gitee 同一份）
+          $notesPath = Join-Path $env:GITHUB_WORKSPACE "release-notes.md"
+          $notes = if (Test-Path $notesPath) { (Get-Content $notesPath -Raw -Encoding UTF8).Trim() } else { "Release $tag" }
           # 中文经文件传参（--data-urlencode name@file），避免命令行参数编码问题
           Set-Content -Path "$env:RUNNER_TEMP\gitee_name.txt" -Value "中药材销售管理系统 $tag" -Encoding utf8
           Set-Content -Path "$env:RUNNER_TEMP\gitee_notes.txt" -Value $notes -Encoding utf8
 
-          # 1. 创建 Gitee Release（表单编码 + 已存在则查询复用）
+          # 0. 先把当前 tag 推到 Gitee（幂等）：保证 Gitee Release 指向正确提交。
+          #    若 Gitee 仍是只读拉取镜像，推送失败只告警不中断，后续仍可通过 API 创建 Release。
+          $remote = "https://flyxjin:$env:GITEE_TOKEN@gitee.com/$repo.git"
+          git push --force $remote "refs/tags/${tag}:refs/tags/${tag}"
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "::warning::tag $tag 推送到 Gitee 失败（检查 Gitee 仓库是否为只读镜像），继续尝试创建 Release"
+          } else {
+            Write-Host "已同步 tag $tag 到 Gitee"
+          }
+
+          # 1. 创建 Gitee Release；已存在则复用并更新发布说明
           $rel = $null
           curl.exe -sf -X POST -H "Authorization: Bearer $env:GITEE_TOKEN" `
             --data-urlencode "tag_name=$tag" `
@@ -218,29 +247,47 @@ jobs:
             --data-urlencode "target_commitish=master" `
             --data-urlencode "body@$env:RUNNER_TEMP\gitee_notes.txt" `
             -o "$env:RUNNER_TEMP\gitee_rel.json" `
-            "https://gitee.com/api/v5/repos/flyxjin/doctor-tauri/releases"
+            "$api/releases"
           if ($LASTEXITCODE -eq 0) {
             $rel = Get-Content "$env:RUNNER_TEMP\gitee_rel.json" -Encoding UTF8 | ConvertFrom-Json
             Write-Host "已创建 Gitee Release #$($rel.id) ($tag)"
           } else {
             Write-Host "创建失败（curl 退出码 $LASTEXITCODE），尝试复用已有 Release..."
             try {
-              $list = Invoke-RestMethod -Uri "https://gitee.com/api/v5/repos/flyxjin/doctor-tauri/releases?direction=desc&per_page=20" -Headers $headers
+              $list = Invoke-RestMethod -Uri "$api/releases?direction=desc&per_page=50" -Headers $headers
               $rel = $list | Where-Object { $_.tag_name -eq $tag } | Select-Object -First 1
             } catch {
               Write-Host "查询 Release 列表失败：$($_.ErrorDetails.Message)"
             }
             if (-not $rel) { throw "无法创建或找到 $tag 的 Release（检查 GITEE_TOKEN 是否有效且勾选 projects 权限）" }
             Write-Host "复用已有 Release #$($rel.id)"
+            curl.exe -sf -X PATCH -H "Authorization: Bearer $env:GITEE_TOKEN" `
+              --data-urlencode "name@$env:RUNNER_TEMP\gitee_name.txt" `
+              --data-urlencode "body@$env:RUNNER_TEMP\gitee_notes.txt" `
+              "$api/releases/$($rel.id)" | Out-Null
           }
-          # 2. 上传全部产物（exe + sha256），逐个校验 curl 退出码
+
+          # 2. 查询已有附件，重跑时先删同名旧附件，保证上传幂等
+          $existing = @{}
+          try {
+            $detail = Invoke-RestMethod -Uri "$api/releases/$($rel.id)" -Headers $headers
+            foreach ($a in @($detail.assets)) { if ($a.name) { $existing[$a.name] = $a.id } }
+          } catch {
+            Write-Host "查询 Release 附件失败，跳过旧附件清理：$($_.ErrorDetails.Message)"
+          }
+
+          # 3. 上传全部产物（exe + sha256），逐个校验 curl 退出码
           $files = @(Get-ChildItem "src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis") | Where-Object { $_.Name -like "*_x64-setup.exe*" }
           $pe = "src-tauri/target/x86_64-pc-windows-msvc/release/medicine-system.exe"
-          if (Test-Path $pe) { $files += Get-Item "$pe", "$pe.sha256" }
+          if (Test-Path $pe) { $files += Get-Item $pe, "$pe.sha256" }
           foreach ($f in $files) {
-            $uri = "https://gitee.com/api/v5/repos/flyxjin/doctor-tauri/releases/$($rel.id)/attach_files"
+            if ($existing.ContainsKey($f.Name)) {
+              curl.exe -sf -X DELETE -H "Authorization: Bearer $env:GITEE_TOKEN" "$api/releases/$($rel.id)/attach_files/$($existing[$f.Name])" | Out-Null
+              Write-Host "已删除旧附件：$($f.Name)"
+            }
+            $uri = "$api/releases/$($rel.id)/attach_files"
             curl.exe -sf -X POST -H "Authorization: Bearer $env:GITEE_TOKEN" -F "file=@$($f.FullName)" $uri | Out-Null
             if ($LASTEXITCODE -ne 0) { throw "上传 $($f.Name) 失败（curl 退出码 $LASTEXITCODE，多为令牌失效或附件重名）" }
             Write-Host "已上传 $($f.Name)"
           }
-          Write-Host "Gitee 发布完成：https://gitee.com/flyxjin/doctor-tauri/releases/tag/$tag"
+          Write-Host "Gitee 发布完成：https://gitee.com/$repo/releases/tag/$tag"

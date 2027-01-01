@@ -2,6 +2,25 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/) 规范。
 
+## [1.24.2] - 2027-01-01 — 仓库同步与发布工作流整理
+
+### 工作流
+
+- **GitHub 为主仓库** — 本地 git 远端整理为 `origin` → GitHub、`gitee` → Gitee 镜像；
+  新增 `Sync to Gitee`（`sync-gitee.yml`）：master 分支 CI 通过后自动强制同步 master 与 `v*` 标签到 Gitee。
+- **发布收敛为单入口** — `scripts/release.mjs` 只保留预检、推送 master、创建并推送 tag 到 GitHub，
+  不再本地构建或直接调用 Gitee API；构建与双端 Release 全部由 `release.yml` 完成。
+- **Release 工作流幂等化** — 发布说明统一取自 `CHANGELOG.md` 并同时用于 GitHub / Gitee；
+  手动触发按输入 tag 检出；Gitee 侧先同步 tag、复用已有 Release 并更新说明、删除同名旧附件后再上传；
+  GitHub 附件开启覆盖写入，支持重跑重发。
+- **CI 触发简化** — 移除 paths 过滤，master 推送与 PR 均运行完整检查，作为 Gitee 同步的前置门禁。
+- **文档同步** — README「发布新版本」重写为单流程说明；ROADMAP 更新工作流描述。
+
+### 验证
+
+- workflow YAML 语法校验通过；`npm run typecheck` / `npm run lint` / `npm test`（122 passed）通过；
+- 发布 v1.24.2 实测 CI → Sync to Gitee → Release 全链路。
+
 ## [1.24.1] - 2027-01-01 — 界面去 AI 味优化
 
 ### 前端

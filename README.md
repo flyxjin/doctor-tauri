@@ -1,4 +1,4 @@
-# 中药材销售管理系统 V1.24.1
+# 中药材销售管理系统 V1.24.2
 
 > 面向中医诊所 / 中药房的桌面端开方与销售管理软件，内置 488 味药材库、169 张经典方剂模板、十八反十九畏配伍禁忌实时预警、患者过敏史冲突检测、批次效期 FEFO 出库、收款登记与日结冲正。
 
@@ -61,7 +61,7 @@ npm run tauri:build
 ```
 
 产物位置：
-- **NSIS 安装包**：`src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/中药材销售管理系统_1.24.1_x64-setup.exe`（约 3 MB）
+- **NSIS 安装包**：`src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/中药材销售管理系统_1.24.2_x64-setup.exe`（约 3 MB）
 - **便携 EXE**：`src-tauri/target/x86_64-pc-windows-msvc/release/medicine-system.exe`（约 7 MB）
 
 > NSIS 安装包采用 `currentUser` 模式（v1.12.0 起），安装到当前用户的应用目录（**无需管理员权限**，更新全程免 UAC 弹窗），简体中文向导，支持 `/S` 静默安装参数。旧版（v1.11.0 及之前）为 `perMachine` 全机安装，升级后软件会自动检测旧版残留并引导清理。
@@ -277,7 +277,7 @@ PRAGMA foreign_keys = ON;        -- 外键级联
 │   │   └── updater.rs            # 自动更新（含静默下载）
 │   ├── migrations/               # SQL 迁移（20 个文件，001–020）
 │   └── tauri.conf.json           # Tauri 配置
-├── scripts/                      # sync-version.mjs（版本 SSOT）/ release.mjs（一键发布）/
+├── scripts/                      # sync-version.mjs（版本 SSOT）/ release.mjs（发布预检 + 推送 tag）/
 │                                 #   copyright-package.mjs（软著鉴别材料）
 ├── distrib/                      # 便携版分发目录（install.bat / uninstall.bat）
 ├── package.json
@@ -410,26 +410,42 @@ const MIGRATIONS: &[(&str, &str)] = &[
 
 ### 发布新版本
 
-**方式一：本地一键发布（推荐）**
+仓库采用 **GitHub 为主仓库 → Gitee 镜像** 的同步方式：CI 与 Release 都在 GitHub Actions 运行，Gitee 作为国内下载与客户端更新源（`check_for_update` 读取 Gitee Releases）。
+
+**发布步骤（一条命令）**
 
 ```bash
-# 1. 到 https://gitee.com/profile/personal_access_tokens 创建私人令牌（勾选 projects 权限）
-# 2. 更新 package.json 版本号 -> npm run version:sync -> 更新 CHANGELOG.md -> 提交
-# 3. 一键发布（自动：构建 -> SHA256 -> 推 tag -> 创建 Gitee Release 并上传产物）
-GITEE_TOKEN=你的令牌 npm run release
+# 1. 更新 package.json 版本号 -> 同步版本锚点 -> 更新 CHANGELOG.md -> 提交
+npm run version:sync
+npm run copyright
+# 编辑 CHANGELOG.md 增加 ## [x.y.z] 条目并提交
 
-# 只预览发布计划不实际发布：
+# 2. 预检并推送 master + tag 到 GitHub（之后全部交给 Actions）
+npm run release
+
+# 只预览发布计划不实际推送：
 npm run release:dry
-# 产物已存在时跳过构建 / 允许重发已有版本：
-npm run release -- --skip-build
+# 重发已有版本（强制更新远端 tag，触发 Release 重跑）：
 npm run release -- --force
 ```
 
-**方式二：GitHub Actions 自动发布**（需将仓库镜像到 GitHub，并在 GitHub 仓库 Secrets 配置 `GITEE_TOKEN`）：推送 `v*` tag 后自动构建 Windows 安装包，同时创建 GitHub Release 并同步发布到 Gitee（含 SHA256 侧车文件）；未配置令牌时 Gitee 步骤自动跳过。
+`npm run release` 只做本地三件事：预检（master 分支、工作区干净、package.json / Cargo.toml / CHANGELOG 版本一致）→ 推送 `master` 到 GitHub → 创建并推送 `v*` tag。后续流水线自动衔接：
 
-**方式三：手动发布**：`npm run tauri:build` 后，在 Gitee Release 页面上传 NSIS 安装包及配套的 `.sha256` 校验文件（客户端更新时自动做 SHA256 完整性校验）。
+| 工作流 | 触发 | 作用 |
+|---|---|---|
+| `CI`（ci.yml） | 推送到 master / PR | 版本漂移门禁、tsc、ESLint、Vitest、Rust fmt/clippy/test |
+| `Sync to Gitee`（sync-gitee.yml） | CI 在 master 成功后（或手动触发） | 强制同步 `master` 与 `v*` 标签到 Gitee 镜像仓库 |
+| `Release`（release.yml） | 推送 `v*` tag（或手动触发并填 tag） | 构建 NSIS 安装包 + 便携 EXE + SHA256 侧车 → GitHub Release → 同步 Gitee Release（幂等，可重跑） |
 
-发布完成后用户端启动时自动检测并提示更新。
+**手动补发 / 重跑**：在 Actions 页选择 `Release` → Run workflow 填入已存在的 tag（如 `v1.24.1`），或执行 `gh workflow run release.yml -f tag=v1.24.1`。发布说明统一取自 `CHANGELOG.md` 对应版本条目，GitHub 与 Gitee 共用同一份。
+
+**前置配置**
+
+- GitHub 仓库 Secrets 配置 `GITEE_TOKEN`（Gitee 私人令牌，权限勾选 `projects`）；未配置时 Gitee 同步步骤会告警跳过。
+- Gitee 仓库需允许推送：若开启了「从 GitHub 定时拉取镜像」，该仓库为只读，Actions 推送会失败；请关闭定时拉取，改由 `Sync to Gitee` 工作流同步。
+- 本地 git 远端约定：`origin` 指向 GitHub（主仓库），`gitee` 指向 Gitee 镜像。
+
+发布完成后用户端启动时自动检测并提示更新（客户端下载的安装包与 `.sha256` 均来自 Gitee Release）。
 
 ---
 

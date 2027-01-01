@@ -1,4 +1,4 @@
-# Tauri 版路线图（当前 V1.24.1）
+# Tauri 版路线图（当前 V1.24.2）
 
 > 本文档描述 Tauri 版从 v1.0.0 起的后续迭代计划。
 > Python 版已进入维护模式，所有新功能只在 Tauri 版实现。
@@ -70,7 +70,7 @@
 
 ### 3. GitHub Actions Release 工作流 ✅（已完成，v1.1.0）
 
-- **实现**: `.github/workflows/release.yml`（tag 触发构建 NSIS + 便携 EXE + SHA256 侧车并创建 GitHub Release）；ci.yml 覆盖 tsc/eslint/vitest/cargo test/clippy/fmt（2026-09 修复过路径指向错误）
+- **实现**: `.github/workflows/release.yml`（tag 触发构建 NSIS + 便携 EXE + SHA256 侧车并创建 GitHub Release，同步 Gitee Release）；`sync-gitee.yml` 在 CI 通过后同步 master 与 v* 标签到 Gitee；ci.yml 覆盖 tsc/eslint/vitest/cargo test/clippy/fmt（2026-09 修复过路径指向错误）
 - **验收**: 推送 `v*` tag 自动触发构建
 
 ---
